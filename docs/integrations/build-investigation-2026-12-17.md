@@ -1,0 +1,22 @@
+# Initial installed-build investigation — 17 December 2026
+
+These are executable observations from one Windows machine. Steam manifests and executable SHA-256 hashes were checked locally. They are **not** verified trainer integrations or compatibility promises.
+
+| Game | Steam app ID | Observed Steam build ID | Executable version | Executable SHA-256 |
+| --- | ---: | ---: | --- | --- |
+| Blood of Rome | 2659460 | 27451366 | 1.028 | `c98d8d8105517e316b2fccbc218f0af5df4a8eb96b07155e5138bc3145be56b8` |
+| Defilade | 5246700 | 27469861 | 1.0.0.0 | `7e5d74f3eef845d8e0463d6e323ab0c2ca26f0352f350731d427ffaa117cb9b5` |
+| Norland | 1857090 | 26268245 | 0.6157.10308.0 | `5183f8c0e230d56cce9ac1138d652c9ae2ede78bc4f995b3acd5b7e0672d73d9` |
+
+Steam lists [Blood of Rome](https://store.steampowered.com/app/2659460/Blood_of_Rome/) with single-player and online co-op, [Defilade](https://store.steampowered.com/app/5246700/Defilade/) with single-player and online modes, and [Norland](https://store.steampowered.com/app/1857090/Norland/) as single-player. The two mixed-mode games require a reliable gameplay-mode gate before a ready-made trainer could be offered. An acknowledgement alone does not establish such a gate.
+
+Norland was launched and an existing save was loaded to inspect the UI. No Bend memory adjustment was applied. No stable value address, pointer path, pattern, or per-build trainer has been verified for any of the three games. Existing user saves must be preserved while testing.
+
+## Verification needed for each trainer
+
+1. Reproduce a clearly identified single-player game state using a disposable save or test profile.
+2. Record the exact executable fingerprint and in-game version before scanning.
+3. Identify the semantic gameplay value and rule out display-only and transient matches through several state changes.
+4. Verify address resolution after a game restart and save reload, then test controlled application, disable, and restoration.
+5. Test process termination, game updates, mismatched fingerprints, inaccessible memory, and value changes during restore.
+6. Publish the trainer only with the tested build and precise limitations; retest after each game update.

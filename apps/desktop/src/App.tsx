@@ -38,6 +38,12 @@ type Game = {
   executablePath: string;
   favorite: boolean;
 };
+type BuildFingerprint = {
+  gameId: number;
+  executablePath: string;
+  sizeBytes: number;
+  sha256: string;
+};
 type Profile = {
   id: number;
   name: string;
@@ -297,6 +303,10 @@ function LibraryScreen({
     [name, setName] = useState(""),
     [path, setPath] = useState(""),
     [busy, setBusy] = useState(false);
+  const [inspecting, setInspecting] = useState<number | null>(null);
+  const [fingerprints, setFingerprints] = useState<
+    Record<number, BuildFingerprint>
+  >({});
   const filtered = useMemo(
     () =>
       games.filter((game) =>
@@ -353,6 +363,23 @@ function LibraryScreen({
       toast.success(`Started ${game.name}`);
     } catch (error) {
       toast.error(String(error));
+    }
+  }
+  async function inspect(game: Game) {
+    if (!isTauri()) {
+      toast.error("Build inspection is available in the Windows desktop app");
+      return;
+    }
+    setInspecting(game.id);
+    try {
+      const build = await invoke<BuildFingerprint>("inspect_game_build", {
+        gameId: game.id,
+      });
+      setFingerprints((current) => ({ ...current, [game.id]: build }));
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setInspecting(null);
     }
   }
   return (
@@ -424,7 +451,25 @@ function LibraryScreen({
                 <h2>{game.name}</h2>
                 <span title={game.executablePath}>{game.executablePath}</span>
                 <small>Local entry · trainer support not verified</small>
+                {fingerprints[game.id] && (
+                  <code className="game-fingerprint">
+                    SHA-256 {fingerprints[game.id].sha256} ·{" "}
+                    {(fingerprints[game.id].sizeBytes / (1024 * 1024)).toFixed(
+                      1,
+                    )}{" "}
+                    MiB
+                  </code>
+                )}
               </div>
+              <button
+                className="icon-button"
+                aria-label={`Inspect ${game.name} build`}
+                title="Inspect executable build"
+                disabled={inspecting === game.id}
+                onClick={() => inspect(game)}
+              >
+                <Search size={18} />
+              </button>
               <button
                 className="icon-button"
                 aria-label={`Launch ${game.name}`}
