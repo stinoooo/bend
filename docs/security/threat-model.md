@@ -8,7 +8,7 @@ The user owns local game paths, future trainer manifests and save files. The Tau
 
 - Tauri exposes only the application commands and `core:default` capability to the main window.
 - The desktop content security policy limits content to bundled resources and local IPC.
-- Game names and profile values are bounded. Native game entries require an existing `.exe` path.
+- Game names and profile values are bounded. Native game entries require an existing `.exe` path. Launch accepts only a stored library ID, rechecks its canonical executable path, and starts it directly without a shell or additional arguments.
 - Database writes use parameterised SQL. Data lives in the application data directory.
 - The sandbox save adapter accepts only bounded version 1 `.bendsave` data, checks for intervening file changes, creates a backup before replacing a file, and restricts restore to a backup beside the original. Named snapshots use validated names, stay beside the original, and do not alter the current save. Write, snapshot, and restore flows have native tests.
 - Running-game detection compares the canonical executable path of a process with a local library entry when the user requests a refresh. It does not open a process handle for memory access.
