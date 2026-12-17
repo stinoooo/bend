@@ -19,3 +19,4 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 thiserror = "2"
 sha2 = "0.11"
 sysinfo = "0.40"
+winreg = "0.56"

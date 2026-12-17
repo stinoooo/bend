@@ -12,6 +12,7 @@ The user owns local game paths, future trainer manifests and save files. The Tau
 - Database writes use parameterised SQL. Data lives in the application data directory.
 - The sandbox save adapter accepts only bounded version 1 `.bendsave` data, checks for intervening file changes, creates a backup before replacing a file, and restricts restore to a backup beside the original. Its write and restore flow has a native test.
 - Running-game detection compares the canonical executable path of a process with a local library entry when the user requests a refresh. It does not open a process handle for memory access.
+- Targeted Steam discovery reads local registry and Steam manifest data only when requested. It accepts known app IDs, validates the installation folder, and verifies that the resolved executable stays inside the Steam library's common directory. A discovered game is a library candidate, not an approved trainer target.
 - No memory reads or writes, game launches, or process attachment are available yet.
 
 ## Later gates

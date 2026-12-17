@@ -1,0 +1,71 @@
+.steam-discovery {
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--slate);
+  padding: 17px;
+  margin-bottom: 20px;
+}
+.steam-discovery-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 15px;
+}
+.steam-discovery-head > div {
+  display: grid;
+  gap: 4px;
+}
+.steam-discovery-head strong {
+  font-size: 13px;
+}
+.steam-discovery-head span,
+.steam-discovery > p {
+  font-size: 11px;
+  color: var(--muted);
+}
+.steam-candidates {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+.steam-candidate {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  border-top: 1px solid var(--border);
+  padding-top: 13px;
+}
+.steam-candidate > div {
+  min-width: 0;
+  flex: 1;
+  display: grid;
+  gap: 4px;
+}
+.steam-candidate strong {
+  font-size: 12px;
+}
+.steam-candidate small,
+.steam-candidate span {
+  font:
+    10px "JetBrains Mono Variable",
+    monospace;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.steam-candidate em {
+  font-size: 10px;
+  color: var(--amber);
+  font-style: normal;
+}
+@media (max-width: 680px) {
+  .steam-discovery-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .steam-candidate {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

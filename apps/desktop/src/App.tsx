@@ -24,6 +24,7 @@ import { create } from "zustand";
 import "./App.css";
 import SandboxSaveEditor from "./SandboxSaveEditor";
 import ActiveGame from "./ActiveGame";
+import SteamDiscovery from "./SteamDiscovery";
 
 type Screen =
   "home" | "library" | "active" | "profiles" | "saves" | "lab" | "settings";
@@ -364,6 +365,18 @@ function LibraryScreen({
           {filtered.length} {filtered.length === 1 ? "game" : "games"}
         </span>
       </div>
+      <SteamDiscovery
+        existingPaths={games.map((game) => game.executablePath)}
+        onAdd={async (gameName, executablePath) => {
+          try {
+            await call("add_game", { name: gameName, executablePath });
+            await reload();
+            toast.success(`${gameName} added to your library`);
+          } catch (error) {
+            toast.error(String(error));
+          }
+        }}
+      />
       {games.length === 0 ? (
         <Empty
           icon={Gamepad2}

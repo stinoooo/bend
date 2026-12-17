@@ -3,7 +3,7 @@
 | Release | Theme | Acceptance target | Status |
 | --- | --- | --- | --- |
 | v0.1 | Bend Foundation | Desktop shell, identity, local storage, safe boundaries | In progress |
-| v0.2 | Bend Library | Discovery, compatibility, reviewed profiles, verification | On-demand process detection implemented; broader support planned |
+| v0.2 | Bend Library | Discovery, compatibility, reviewed profiles, verification | On-demand process detection and targeted Steam installation discovery implemented; trainer support planned |
 | v0.3 | Bend Saves | Supported adapters, backups, restore, comparison | Sandbox adapter implemented; broader support planned |
 | v0.5 | Bend Lab | Controlled memory investigation and trainer development | Planned |
 | v1.0 | Public release | Reviewed offline integrations, signed installer, updates, documentation | Planned |
@@ -16,7 +16,12 @@ Bend's everyday workspace remains simple. Bend Lab contains technical investigat
 - Local SQLite storage for games, profiles, and preferences: implemented.
 - Original campaign and fictional-world artwork: implemented.
 - Native process and memory engine: pending.
+- Targeted Steam discovery: implemented for three requested games; compatibility unverified.
 - Controlled sandbox target: command-line game implemented; native memory integration pending.
 - Threat model: documented in `docs/security/threat-model.md`.
 
 Do not treat the later milestones as shipped because their navigation destinations exist.
+
+## Release prerequisites
+
+The owner does not yet have a code-signing certificate or update-signing key. Signed installers and automatic updates remain blocked until credentials, a trusted update endpoint, and recovery testing are available. See [integration candidates](integrations/candidates.md) for the initial commercial game research queue.

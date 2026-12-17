@@ -5,6 +5,7 @@ use sysinfo::System;
 use tauri::{Manager, State};
 
 mod save;
+mod steam;
 
 struct Store(Mutex<Connection>);
 
@@ -285,6 +286,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_games,
             list_running_games,
+            steam::discover_steam_candidates,
             add_game,
             remove_game,
             set_favorite,
