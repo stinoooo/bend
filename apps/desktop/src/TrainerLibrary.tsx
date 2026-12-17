@@ -32,7 +32,27 @@ type Trainer = {
   trust: "unverified_import" | "personal";
 };
 
-export default function TrainerLibrary() {
+type SandboxTarget = {
+  pid: number;
+  startTime: number;
+  address: string;
+  value: number;
+};
+type AppliedAdjustment = {
+  pid: number;
+  startTime: number;
+  address: string;
+  original: number;
+  replacement: number;
+};
+
+export default function TrainerLibrary({
+  target,
+  onApplied,
+}: {
+  target: SandboxTarget | null;
+  onApplied: (adjustment: AppliedAdjustment) => void;
+}) {
   const [trainers, setTrainers] = useState<Trainer[]>([]);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
@@ -126,6 +146,39 @@ export default function TrainerLibrary() {
     }
   }
 
+  async function applyDefinition(trainer: Trainer, item: Adjustment) {
+    if (!target) return;
+    const warning =
+      trainer.trust === "unverified_import"
+        ? "This imported definition is unverified. Review its values before continuing.\n\n"
+        : "";
+    if (
+      !window.confirm(
+        `${warning}Apply ${item.name} from ${trainer.manifest.name} to sandbox address 0x${target.address}?\n\nExpected: ${item.expected}\nReplacement: ${item.replacement}\n\nBend will verify the old and new values.`,
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const applied = await invoke<AppliedAdjustment>(
+        "apply_sandbox_trainer_adjustment",
+        {
+          id: trainer.id,
+          adjustmentId: item.id,
+          pid: target.pid,
+          startTime: target.startTime,
+          address: target.address,
+        },
+      );
+      onApplied(applied);
+      toast.success("Sandbox trainer value applied and verified");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="settings-panel trainer-library">
       <div className="trainer-heading">
@@ -209,11 +262,26 @@ export default function TrainerLibrary() {
                 <details>
                   <summary>Review definitions</summary>
                   {trainer.manifest.adjustments.map((item) => (
-                    <p key={item.id}>
-                      {item.name}: {item.expected} → {item.replacement} (
-                      {item.valueType}, range {item.minimum}–{item.maximum}).{" "}
-                      {item.description}
-                    </p>
+                    <div className="trainer-definition" key={item.id}>
+                      <p>
+                        {item.name}: {item.expected} → {item.replacement} (
+                        {item.valueType}, range {item.minimum}–{item.maximum}).{" "}
+                        {item.description}
+                      </p>
+                      {target &&
+                        trainer.manifest.gameId === "bend-sandbox-game" &&
+                        trainer.manifest.supportedExecutable.toLowerCase() ===
+                          "bend-sandbox-game.exe" &&
+                        item.expected === target.value && (
+                          <button
+                            className="button secondary"
+                            disabled={busy}
+                            onClick={() => applyDefinition(trainer, item)}
+                          >
+                            Apply to selected sandbox address
+                          </button>
+                        )}
+                    </div>
                   ))}
                 </details>
               </div>

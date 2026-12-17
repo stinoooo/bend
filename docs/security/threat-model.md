@@ -6,8 +6,8 @@ The user owns local game paths, future trainer manifests and save files. The Tau
 
 ## Current controls
 
-- Tauri exposes the application commands, `core:default`, and the scoped file-open dialog permission to the main window.
-- The dialog plugin grants only file-open selection to the main window. Selected paths still pass through native validation before import, save editing, or library storage.
+- Tauri exposes the application commands, `core:default`, and scoped file-open and file-save dialog permissions to the main window.
+- Selected paths still pass through native validation before import, export, save editing, or library storage.
 - The desktop content security policy limits content to bundled resources and local IPC.
 - Game names and profile values are bounded. Native game entries require an existing `.exe` path. Launch accepts only a stored library ID, rechecks its canonical executable path, and starts it directly without a shell or additional arguments.
 - Database writes use parameterised SQL. Data lives in the application data directory.
@@ -15,7 +15,7 @@ The user owns local game paths, future trainer manifests and save files. The Tau
 - Running-game detection compares the canonical executable path of a process with a local library entry when the user requests a refresh. It does not open a process handle for memory access.
 - Targeted Steam discovery reads local registry and Steam manifest data only when requested. It accepts known app IDs, validates the installation folder, and verifies that the resolved executable stays inside the Steam library's common directory. A discovered game is a library candidate, not an approved trainer target.
 - Bend Lab can open only a running `bend-sandbox-game.exe` process for memory investigation. It verifies the PID and process start time before and after each scan, requests query and read rights only, and closes the handle after the operation. Exact 32-bit scans are limited to committed private read/write pages and bounded by bytes, result count, region count, and elapsed time. The user initiates and can cancel each scan. One direct sandbox adjustment can be active: the write command requests write and operation rights, checks the prior value and region, verifies the result, and restores only when the process and current value still match. No commercial game process attachment or memory modification is available.
-- Trainer imports are bounded, strictly parsed `.bendtrainer` JSON and stored with a SHA-256 digest. Unknown fields and script content are rejected. Imported definitions are always unverified and never run automatically; manifest claims about authorship or compatibility are not trusted.
+- Trainer imports are bounded, strictly parsed `.bendtrainer` JSON and stored with a SHA-256 digest. Unknown fields and script content are rejected. Imported definitions are always unverified and never run automatically; manifest claims about authorship or compatibility are not trusted. Personal definitions are validated before storage. Only sandbox definitions can be applied, after the user scans and selects an address and reviews the values. The native engine loads those values from SQLite, verifies the expected current value, and verifies the write.
 
 ## Later gates
 
