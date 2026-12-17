@@ -23,6 +23,7 @@ import { Toaster, toast } from "sonner";
 import { create } from "zustand";
 import "./App.css";
 import SandboxSaveEditor from "./SandboxSaveEditor";
+import ActiveGame from "./ActiveGame";
 
 type Screen =
   "home" | "library" | "active" | "profiles" | "saves" | "lab" | "settings";
@@ -941,26 +942,7 @@ function App() {
           ) : screen === "settings" ? (
             <SettingsScreen settings={settings} reload={reload} />
           ) : screen === "active" ? (
-            <>
-              <Heading
-                eyebrow="SESSION"
-                title="Active game"
-                description="See and manage a connected game session."
-              />
-              <Empty
-                icon={Activity}
-                title="No active game"
-                detail="Process attachment and live adjustments are planned for the native engine. No game memory is read or changed in this version."
-                action={
-                  <button
-                    className="button secondary"
-                    onClick={() => setScreen("library")}
-                  >
-                    Go to library
-                  </button>
-                }
-              />
-            </>
+            <ActiveGame />
           ) : screen === "saves" ? (
             <SandboxSaveEditor />
           ) : (

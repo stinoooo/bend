@@ -1,0 +1,54 @@
+.active-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 19px;
+  border: 1px solid #405943;
+  border-radius: 8px;
+  background: #1e2b27;
+  color: #c7dcc2;
+  font-size: 12px;
+}
+.active-note svg {
+  flex-shrink: 0;
+  color: var(--green);
+}
+.running-list {
+  display: grid;
+  gap: 10px;
+}
+.running-item {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  border: 1px solid var(--border);
+  background: var(--slate);
+  border-radius: 8px;
+  padding: 17px;
+}
+.running-indicator {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--green);
+  box-shadow: 0 0 0 4px #b8f36f24;
+}
+.running-item > div {
+  display: grid;
+  gap: 4px;
+  flex: 1;
+}
+.running-item strong {
+  font-size: 13px;
+}
+.running-item small {
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 10px;
+  color: var(--muted);
+}
+.running-label {
+  font-family: "JetBrains Mono Variable", monospace;
+  font-size: 10px;
+  color: var(--green);
+}

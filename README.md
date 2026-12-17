@@ -4,7 +4,7 @@
 
 ## Current state
 
-Version 0.1.0 provides a Tauri desktop shell, original visual identity, local game library, local profile storage, settings, a separate Bend Lab workspace, and a narrow save editor for Bend's own sandbox game. Games can be added by executable path, favourited, searched, and removed from the library. Profiles store numeric values but do not apply them to games. The fictional worlds on Home are artwork concepts, not playable games or supported integrations.
+Version 0.1.0 provides a Tauri desktop shell, original visual identity, local game library, local profile storage, settings, read-only running-game detection, a separate Bend Lab workspace, and a narrow save editor for Bend's own sandbox game. Games can be added by executable path, favourited, searched, and removed from the library. The Active game view detects running executables that match library entries on demand. Profiles store numeric values but do not apply them to games. The fictional worlds on Home are artwork concepts, not playable games or supported integrations.
 
 Memory scanning, process attachment, trainer activation, save editing for commercial games, signed updates, and commercial game integrations are **not implemented**. Bend does not modify game memory. See [the roadmap](docs/ROADMAP.md).
 

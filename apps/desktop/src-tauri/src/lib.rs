@@ -1,6 +1,7 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex};
+use sysinfo::System;
 use tauri::{Manager, State};
 
 mod save;
@@ -14,6 +15,14 @@ struct Game {
     name: String,
     executable_path: String,
     favorite: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunningGame {
+    game_id: i64,
+    name: String,
+    pid: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -76,6 +85,35 @@ fn list_games(store: State<'_, Store>) -> Result<Vec<Game>, String> {
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_running_games(store: State<'_, Store>) -> Result<Vec<RunningGame>, String> {
+    let games = list_games(store)?;
+    detect_running_games(&games)
+}
+
+fn detect_running_games(games: &[Game]) -> Result<Vec<RunningGame>, String> {
+    let system = System::new_all().map_err(|error| error.to_string())?;
+    let mut running = Vec::new();
+    for (pid, process) in system.processes() {
+        let Some(executable) = process.exe() else {
+            continue;
+        };
+        let canonical = fs::canonicalize(executable).unwrap_or_else(|_| executable.to_path_buf());
+        let path = canonical.to_string_lossy();
+        for game in games {
+            if path.eq_ignore_ascii_case(&game.executable_path) {
+                running.push(RunningGame {
+                    game_id: game.id,
+                    name: game.name.clone(),
+                    pid: pid.as_u32(),
+                });
+            }
+        }
+    }
+    running.sort_by(|left, right| left.name.cmp(&right.name).then(left.pid.cmp(&right.pid)));
+    Ok(running)
 }
 
 #[tauri::command]
@@ -246,6 +284,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             list_games,
+            list_running_games,
             add_game,
             remove_game,
             set_favorite,
@@ -272,5 +311,21 @@ mod tests {
         database(&db).unwrap();
         let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('games', 'profiles', 'preferences')", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 3);
+    }
+
+    #[test]
+    fn detects_registered_running_executable() {
+        let executable = std::env::current_exe().unwrap();
+        let game = Game {
+            id: 1,
+            name: "Test process".into(),
+            executable_path: fs::canonicalize(executable)
+                .unwrap()
+                .to_string_lossy()
+                .to_string(),
+            favorite: false,
+        };
+        let running = detect_running_games(&[game]).unwrap();
+        assert!(running.iter().any(|entry| entry.pid == std::process::id()));
     }
 }
