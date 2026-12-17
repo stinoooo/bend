@@ -6,7 +6,8 @@ The user owns local game paths, future trainer manifests and save files. The Tau
 
 ## Current controls
 
-- Tauri exposes only the application commands and `core:default` capability to the main window.
+- Tauri exposes the application commands, `core:default`, and the scoped file-open dialog permission to the main window.
+- The dialog plugin grants only file-open selection to the main window. Selected paths still pass through native validation before import, save editing, or library storage.
 - The desktop content security policy limits content to bundled resources and local IPC.
 - Game names and profile values are bounded. Native game entries require an existing `.exe` path. Launch accepts only a stored library ID, rechecks its canonical executable path, and starts it directly without a shell or additional arguments.
 - Database writes use parameterised SQL. Data lives in the application data directory.

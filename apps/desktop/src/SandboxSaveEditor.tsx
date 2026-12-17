@@ -1,7 +1,14 @@
 import { useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { BookmarkPlus, RotateCcw, Save, ShieldCheck } from "lucide-react";
+import {
+  BookmarkPlus,
+  FolderOpen,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+} from "lucide-react";
 import { toast } from "sonner";
+import { pickLocalFile } from "./filePicker";
 import "./SandboxSaveEditor.css";
 
 type SandboxSave = {
@@ -178,6 +185,28 @@ export default function SandboxSaveEditor() {
             }}
             placeholder="C:\path\to\game.bendsave"
           />
+          <button
+            type="button"
+            className="button secondary"
+            onClick={async () => {
+              try {
+                const chosen = await pickLocalFile(
+                  "Bend Sandbox saves",
+                  "bendsave",
+                );
+                if (chosen) {
+                  setPath(chosen);
+                  setPreview(null);
+                  setEdited(null);
+                  setBackups([]);
+                }
+              } catch (error) {
+                toast.error(String(error));
+              }
+            }}
+          >
+            <FolderOpen size={16} /> Browse
+          </button>
           <button className="button primary" disabled={busy}>
             Preview save
           </button>

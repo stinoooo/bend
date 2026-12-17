@@ -7,6 +7,16 @@
   --muted: #93a3b5;
   --amber: #f6c777;
 }
+.path-picker {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+}
+.path-picker input {
+  min-width: 0;
+  flex: 1;
+}
 .app-shell {
   display: flex;
   min-height: 100vh;
