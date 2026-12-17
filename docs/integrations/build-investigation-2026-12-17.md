@@ -5,10 +5,12 @@ These are executable observations from one Windows machine. Steam manifests and 
 | Game | Steam app ID | Observed Steam build ID | Executable version | Executable SHA-256 |
 | --- | ---: | ---: | --- | --- |
 | Blood of Rome | 2659460 | 27451366 | 1.028 | `c98d8d8105517e316b2fccbc218f0af5df4a8eb96b07155e5138bc3145be56b8` |
-| Defilade | 5246700 | 27469861 | 1.0.0.0 | `7e5d74f3eef845d8e0463d6e323ab0c2ca26f0352f350731d427ffaa117cb9b5` |
+| Defilade | 5246700 | 27478399 | 1.0.0.0 | `7e5d74f3eef845d8e0463d6e323ab0c2ca26f0352f350731d427ffaa117cb9b5` |
 | Norland | 1857090 | 26268245 | 0.6157.10308.0 | `5183f8c0e230d56cce9ac1138d652c9ae2ede78bc4f995b3acd5b7e0672d73d9` |
 
 Steam lists [Blood of Rome](https://store.steampowered.com/app/2659460/Blood_of_Rome/) with single-player and online co-op, [Defilade](https://store.steampowered.com/app/5246700/Defilade/) with single-player and online modes, and [Norland](https://store.steampowered.com/app/1857090/Norland/) as single-player. The two mixed-mode games require a reliable gameplay-mode gate before a ready-made trainer could be offered. An acknowledgement alone does not establish such a gate.
+
+During this investigation, Defilade's local Steam manifest advanced from build `27469861` to `27478399` while the executable hash remained unchanged. Content can change outside the executable. Bend therefore checks both the executable hash and the current Steam build ID before applying a targeted game's stored trainer definition.
 
 Norland was launched and an existing save was loaded to inspect the UI. No Bend memory adjustment was applied. No stable value address, pointer path, pattern, or per-build trainer has been verified for any of the three games. Existing user saves must be preserved while testing.
 

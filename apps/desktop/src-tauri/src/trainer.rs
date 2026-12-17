@@ -24,6 +24,10 @@ pub struct TrainerManifest {
     supported_executable: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     supported_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supported_steam_app_id: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supported_steam_build_id: Option<String>,
     adjustments: Vec<Adjustment>,
 }
 
@@ -86,6 +90,19 @@ fn validate(manifest: &TrainerManifest) -> Result<(), String> {
         .is_some_and(|hash| hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
     {
         return Err("Invalid executable SHA-256 fingerprint".into());
+    }
+    if manifest.supported_steam_app_id.is_some() != manifest.supported_steam_build_id.is_some()
+        || manifest.supported_steam_app_id == Some(0)
+        || manifest
+            .supported_steam_build_id
+            .as_ref()
+            .is_some_and(|build| {
+                build.is_empty()
+                    || build.len() > 20
+                    || !build.bytes().all(|byte| byte.is_ascii_digit())
+            })
+    {
+        return Err("Invalid Steam build identity".into());
     }
     let mut ids = HashSet::new();
     for item in &manifest.adjustments {
@@ -280,6 +297,7 @@ fn library_adjustment(
     adjustment_id: &str,
     executable_path: &str,
     sha256: &str,
+    steam_identity: Option<(u32, &str)>,
 ) -> Result<(i32, i32), String> {
     let json: String = db
         .query_row(
@@ -301,6 +319,14 @@ fn library_adjustment(
         .is_some_and(|expected| expected.eq_ignore_ascii_case(sha256))
     {
         return Err("Trainer executable or build fingerprint does not match".into());
+    }
+    match steam_identity {
+        Some((app_id, build_id))
+            if manifest.supported_steam_app_id == Some(app_id)
+                && manifest.supported_steam_build_id.as_deref() == Some(build_id) => {}
+        None if manifest.supported_steam_app_id.is_none()
+            && manifest.supported_steam_build_id.is_none() => {}
+        _ => return Err("Trainer Steam app or build ID does not match".into()),
     }
     let adjustment = manifest
         .adjustments
@@ -352,7 +378,17 @@ pub async fn apply_library_trainer_adjustment(
     if current_path != path {
         return Err("The registered executable changed during verification".into());
     }
-    let (expected, replacement) = library_adjustment(&db, id, &adjustment_id, &path, &hash)?;
+    let steam_identity = steam::targeted_identity(&path)?;
+    let (expected, replacement) = library_adjustment(
+        &db,
+        id,
+        &adjustment_id,
+        &path,
+        &hash,
+        steam_identity
+            .as_ref()
+            .map(|(app_id, build_id)| (*app_id, build_id.as_str())),
+    )?;
     lab::apply_library_value_inner(
         &db,
         &state,
@@ -522,23 +558,65 @@ mod tests {
         trainer.supported_sha256 = Some(hash.clone());
         let id = insert_manifest(&db, &trainer, "library-test", "personal").unwrap();
         assert_eq!(
-            library_adjustment(&db, id, "lab-probe", "C:\\Games\\example.exe", &hash).unwrap(),
+            library_adjustment(&db, id, "lab-probe", "C:\\Games\\example.exe", &hash, None)
+                .unwrap(),
             (439041101, 439041102)
         );
-        assert!(library_adjustment(&db, id, "lab-probe", "C:\\Games\\other.exe", &hash).is_err());
+        assert!(
+            library_adjustment(&db, id, "lab-probe", "C:\\Games\\other.exe", &hash, None).is_err()
+        );
         assert!(library_adjustment(
             &db,
             id,
             "lab-probe",
             "C:\\Games\\example.exe",
-            &"b".repeat(64)
+            &"b".repeat(64),
+            None
         )
         .is_err());
         trainer.supported_sha256 = None;
         let unbound = insert_manifest(&db, &trainer, "unbound-test", "personal").unwrap();
-        assert!(
-            library_adjustment(&db, unbound, "lab-probe", "C:\\Games\\example.exe", &hash).is_err()
-        );
+        assert!(library_adjustment(
+            &db,
+            unbound,
+            "lab-probe",
+            "C:\\Games\\example.exe",
+            &hash,
+            None
+        )
+        .is_err());
+        let mut steam_trainer = trainer;
+        steam_trainer.supported_sha256 = Some(hash.clone());
+        steam_trainer.supported_steam_app_id = Some(1857090);
+        steam_trainer.supported_steam_build_id = Some("26268245".into());
+        let steam_id = insert_manifest(&db, &steam_trainer, "steam-test", "personal").unwrap();
+        assert!(library_adjustment(
+            &db,
+            steam_id,
+            "lab-probe",
+            "C:\\Games\\example.exe",
+            &hash,
+            Some((1857090, "26268245"))
+        )
+        .is_ok());
+        assert!(library_adjustment(
+            &db,
+            steam_id,
+            "lab-probe",
+            "C:\\Games\\example.exe",
+            &hash,
+            Some((1857090, "newer-build"))
+        )
+        .is_err());
+        assert!(library_adjustment(
+            &db,
+            steam_id,
+            "lab-probe",
+            "C:\\Games\\example.exe",
+            &hash,
+            None
+        )
+        .is_err());
     }
 
     #[test]

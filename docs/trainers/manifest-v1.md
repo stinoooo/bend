@@ -13,8 +13,10 @@ Required top-level fields:
 | `version` | Trainer version label, 1–30 characters |
 | `supportedExecutable` | Executable filename ending in `.exe`, without directories |
 | `supportedSha256` | Optional 64-character hexadecimal executable hash; required before a library-game definition can be applied |
+| `supportedSteamAppId` | Optional numeric Steam app ID; required with the build ID for Blood of Rome, Defilade, and Norland Steam installs |
+| `supportedSteamBuildId` | Optional numeric Steam build ID; required with the app ID for those three installs |
 | `adjustments` | 1–64 definitions |
 
-Each adjustment requires a unique lowercase `id` of up to 50 letters, digits, hyphens, or underscores; a `name`; an optional description (the field is required but may be empty); `valueType: "i32"`; `expected` and `replacement` signed 32-bit integers; and `minimum` and `maximum` bounds containing both values. Unknown fields are rejected, including script references. This schema has no persistent address locator. A matching fingerprint identifies a file build, but does not prove that an adjustment has the intended gameplay effect. Automatic activation requires tested address resolution and compatibility data.
+Each adjustment requires a unique lowercase `id` of up to 50 letters, digits, hyphens, or underscores; a `name`; an optional description (the field is required but may be empty); `valueType: "i32"`; `expected` and `replacement` signed 32-bit integers; and `minimum` and `maximum` bounds containing both values. Unknown fields are rejected, including script references. This schema has no persistent address locator. Matching executable and Steam build identities do not prove that an adjustment has the intended gameplay effect. Automatic activation requires tested address resolution and compatibility data.
 
 Every imported manifest is labeled **Unverified import** regardless of its claimed author. Definitions created in Bend Lab are labeled **Personal**; the author is whatever the user entered and is not verified. Exports refuse to overwrite existing files. Bend does not infer a signature, safety, game-mode compatibility, or working trainer from successful creation or import. The bundled sandbox example is development content, not a commercial game integration.

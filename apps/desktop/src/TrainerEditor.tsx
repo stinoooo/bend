@@ -36,6 +36,8 @@ export default function TrainerEditor({
   const [version, setVersion] = useState("1.0.0");
   const [executable, setExecutable] = useState("");
   const [supportedSha256, setSupportedSha256] = useState("");
+  const [steamAppId, setSteamAppId] = useState("");
+  const [steamBuildId, setSteamBuildId] = useState("");
   const [adjustments, setAdjustments] = useState<AdjustmentDraft[]>([
     emptyAdjustment(),
   ]);
@@ -60,6 +62,12 @@ export default function TrainerEditor({
       maximum: Number(item.maximum),
     }));
     if (
+      Boolean(steamAppId.trim()) !== Boolean(steamBuildId.trim()) ||
+      (steamAppId.trim() &&
+        (!Number.isInteger(Number(steamAppId)) ||
+          Number(steamAppId) < 1 ||
+          Number(steamAppId) > 4294967295)) ||
+      (steamBuildId.trim() && !/^\d{1,20}$/.test(steamBuildId.trim())) ||
       adjustments.some((item) =>
         [item.expected, item.replacement, item.minimum, item.maximum].some(
           (field) => !field.trim(),
@@ -74,7 +82,9 @@ export default function TrainerEditor({
         ),
       )
     ) {
-      toast.error("Adjustment values must be signed 32-bit integers");
+      toast.error(
+        "Check the Steam identity and signed 32-bit adjustment values",
+      );
       return;
     }
     setBusy(true);
@@ -89,6 +99,12 @@ export default function TrainerEditor({
           supportedExecutable: executable,
           ...(supportedSha256.trim()
             ? { supportedSha256: supportedSha256.trim().toLowerCase() }
+            : {}),
+          ...(steamAppId.trim() && steamBuildId.trim()
+            ? {
+                supportedSteamAppId: Number(steamAppId),
+                supportedSteamBuildId: steamBuildId.trim(),
+              }
             : {}),
           adjustments: numeric,
         },
@@ -109,7 +125,9 @@ export default function TrainerEditor({
       <p>
         Record expected and replacement values for your own single-player
         project. A library-game definition needs the exact executable SHA-256
-        shown by Library inspection. Address selection remains manual.
+        shown by Library inspection. The three targeted Steam games also need
+        their installed app and build IDs from Library discovery. Address
+        selection remains manual.
       </p>
       <form onSubmit={create}>
         <div className="trainer-editor-grid">
@@ -170,6 +188,28 @@ export default function TrainerEditor({
               value={supportedSha256}
               onChange={(event) => setSupportedSha256(event.target.value)}
               placeholder="Optional for the sandbox"
+            />
+          </label>
+          <label>
+            Steam app ID for targeted games
+            <input
+              type="number"
+              min="1"
+              max="4294967295"
+              step="1"
+              value={steamAppId}
+              onChange={(event) => setSteamAppId(event.target.value)}
+              placeholder="Optional for other games"
+            />
+          </label>
+          <label>
+            Installed Steam build ID
+            <input
+              pattern="[0-9]{1,20}"
+              maxLength={20}
+              value={steamBuildId}
+              onChange={(event) => setSteamBuildId(event.target.value)}
+              placeholder="Required with Steam app ID"
             />
           </label>
         </div>

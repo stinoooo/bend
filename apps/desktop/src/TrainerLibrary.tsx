@@ -26,6 +26,8 @@ type Trainer = {
     version: string;
     supportedExecutable: string;
     supportedSha256?: string;
+    supportedSteamAppId?: number;
+    supportedSteamBuildId?: string;
     adjustments: Adjustment[];
   };
   sha256: string;
@@ -264,6 +266,12 @@ export default function TrainerLibrary({
                   <small title={trainer.manifest.supportedSha256}>
                     Bound to executable SHA-256{" "}
                     {trainer.manifest.supportedSha256}
+                  </small>
+                )}
+                {trainer.manifest.supportedSteamAppId && (
+                  <small>
+                    Steam app {trainer.manifest.supportedSteamAppId} · build{" "}
+                    {trainer.manifest.supportedSteamBuildId}
                   </small>
                 )}
                 <details>
