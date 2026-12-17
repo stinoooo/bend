@@ -48,8 +48,8 @@ export default function ActiveGame() {
       <div className="active-note">
         <ShieldCheck size={19} />
         <span>
-          Detection is read-only. Bend does not attach to or modify these
-          processes in this version.
+          This view only detects running library games. Manual process and
+          memory tools are available in Bend Lab.
         </span>
       </div>
       {error ? (

@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs,
+    io::{Read, Write},
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
@@ -43,6 +44,23 @@ struct Profile {
     name: String,
     game_id: Option<i64>,
     values: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProfileFile {
+    format: String,
+    version: u8,
+    name: String,
+    game_name: Option<String>,
+    values: BTreeMap<String, f64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ProfileImportResult {
+    id: i64,
+    game_matched: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -283,11 +301,7 @@ fn save_profile(
     values: BTreeMap<String, f64>,
 ) -> Result<i64, String> {
     let name = name.trim();
-    if name.is_empty()
-        || name.chars().count() > 100
-        || values.len() > 128
-        || values.values().any(|value| !value.is_finite())
-    {
+    if !valid_profile(name, &values) {
         return Err("Invalid profile name or values".into());
     }
     let json = serde_json::to_string(&values).map_err(|e| e.to_string())?;
@@ -311,6 +325,129 @@ fn save_profile(
         .map_err(|e| e.to_string())?;
         Ok(db.last_insert_rowid())
     }
+}
+
+fn valid_profile(name: &str, values: &BTreeMap<String, f64>) -> bool {
+    !name.is_empty()
+        && name.chars().count() <= 100
+        && values.len() <= 128
+        && values.iter().all(|(key, value)| {
+            !key.trim().is_empty()
+                && key == key.trim()
+                && key.chars().count() <= 100
+                && value.is_finite()
+        })
+}
+
+fn profile_file_path(path: &str, must_exist: bool) -> Result<PathBuf, String> {
+    let path = PathBuf::from(path);
+    if path
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("bendprofile"))
+    {
+        return Err("Choose a .bendprofile file".into());
+    }
+    if must_exist {
+        let path = fs::canonicalize(path).map_err(|_| "Profile file not found".to_string())?;
+        if !path.is_file() {
+            return Err("Profile file not found".into());
+        }
+        Ok(path)
+    } else {
+        let parent = path.parent().ok_or("Choose an export directory")?;
+        let parent = fs::canonicalize(parent).map_err(|_| "Export directory not found")?;
+        if !parent.is_dir() {
+            return Err("Export directory not found".into());
+        }
+        Ok(parent.join(path.file_name().ok_or("Choose an export filename")?))
+    }
+}
+
+#[tauri::command]
+fn export_profile(store: State<'_, Store>, id: i64, destination: String) -> Result<(), String> {
+    let db = lock(&store)?;
+    let profile = db
+        .query_row(
+            "SELECT name, game_id, values_json FROM profiles WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<i64>>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            },
+        )
+        .map_err(|_| "Profile not found".to_string())?;
+    let values: BTreeMap<String, f64> =
+        serde_json::from_str(&profile.2).map_err(|error| error.to_string())?;
+    if !valid_profile(&profile.0, &values) {
+        return Err("Stored profile is invalid".into());
+    }
+    let game_name = profile.1.and_then(|game_id| {
+        db.query_row("SELECT name FROM games WHERE id = ?1", [game_id], |row| {
+            row.get::<_, String>(0)
+        })
+        .ok()
+    });
+    let file = ProfileFile {
+        format: "bend-profile".into(),
+        version: 1,
+        name: profile.0,
+        game_name,
+        values,
+    };
+    let bytes = serde_json::to_vec_pretty(&file).map_err(|error| error.to_string())?;
+    let path = profile_file_path(&destination, false)?;
+    let mut output = fs::File::create_new(&path).map_err(|error| error.to_string())?;
+    if let Err(error) = output.write_all(&bytes).and_then(|_| output.sync_all()) {
+        drop(output);
+        let _ = fs::remove_file(path);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn import_profile(store: State<'_, Store>, path: String) -> Result<ProfileImportResult, String> {
+    let path = profile_file_path(&path, true)?;
+    let metadata = fs::metadata(&path).map_err(|error| error.to_string())?;
+    if metadata.len() > 64 * 1024 {
+        return Err("Profile file exceeds the 64 KB limit".into());
+    }
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .map_err(|error| error.to_string())?
+        .take(64 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if bytes.len() > 64 * 1024 {
+        return Err("Profile file exceeds the 64 KB limit".into());
+    }
+    let file: ProfileFile = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if file.format != "bend-profile"
+        || file.version != 1
+        || !valid_profile(file.name.trim(), &file.values)
+    {
+        return Err("Unsupported or invalid profile file".into());
+    }
+    let game_id = if let Some(game_name) = &file.game_name {
+        let db = lock(&store)?;
+        let mut statement = db
+            .prepare("SELECT id FROM games WHERE name = ?1 COLLATE NOCASE")
+            .map_err(|error| error.to_string())?;
+        let matches = statement
+            .query_map([game_name], |row| row.get::<_, i64>(0))
+            .map_err(|error| error.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|error| error.to_string())?;
+        (matches.len() == 1).then(|| matches[0])
+    } else {
+        None
+    };
+    let game_matched = file.game_name.is_none() || game_id.is_some();
+    let id = save_profile(store, None, file.name, game_id, file.values)?;
+    Ok(ProfileImportResult { id, game_matched })
 }
 
 #[tauri::command]
@@ -390,6 +527,8 @@ pub fn run() {
             launch_game,
             list_profiles,
             save_profile,
+            export_profile,
+            import_profile,
             delete_profile,
             get_settings,
             save_settings,
@@ -419,6 +558,26 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_file_validates_schema_and_values() {
+        let file = ProfileFile {
+            format: "bend-profile".into(),
+            version: 1,
+            name: "Exploration".into(),
+            game_name: Some("Norland".into()),
+            values: BTreeMap::from([("currency".into(), 250.0)]),
+        };
+        let encoded = serde_json::to_vec(&file).unwrap();
+        let decoded: ProfileFile = serde_json::from_slice(&encoded).unwrap();
+        assert!(valid_profile(&decoded.name, &decoded.values));
+        assert_eq!(decoded.game_name.as_deref(), Some("Norland"));
+        assert!(serde_json::from_str::<ProfileFile>(
+            r#"{"format":"bend-profile","version":1,"name":"x","gameName":null,"values":{},"extra":true}"#
+        )
+        .is_err());
+        assert!(!valid_profile("x", &BTreeMap::from([(" ".into(), 1.0)])));
+    }
 
     #[test]
     fn migrations_create_required_tables() {
