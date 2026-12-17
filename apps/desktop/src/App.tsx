@@ -4,6 +4,8 @@ import {
   Activity,
   ArrowRight,
   CircleHelp,
+  Copy,
+  Download,
   FlaskConical,
   FolderOpen,
   Gamepad2,
@@ -19,6 +21,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { Toaster, toast } from "sonner";
@@ -28,7 +31,7 @@ import SandboxSaveEditor from "./SandboxSaveEditor";
 import ActiveGame from "./ActiveGame";
 import SteamDiscovery from "./SteamDiscovery";
 import SandboxLab from "./SandboxLab";
-import { pickLocalFile } from "./filePicker";
+import { pickExportPath, pickLocalFile } from "./filePicker";
 
 type Screen =
   "home" | "library" | "active" | "profiles" | "saves" | "lab" | "settings";
@@ -647,6 +650,53 @@ function ProfilesScreen({
       toast.error(String(error));
     }
   }
+  async function duplicate(profile: Profile) {
+    try {
+      await call("save_profile", {
+        id: null,
+        name: `${profile.name} copy`.slice(0, 100),
+        gameId: profile.gameId,
+        values: profile.values,
+      });
+      await reload();
+      toast.success("Profile duplicated");
+    } catch (error) {
+      toast.error(String(error));
+    }
+  }
+  async function importFile() {
+    try {
+      const path = await pickLocalFile("Bend profiles", "bendprofile");
+      if (!path) return;
+      const result = await invoke<{ id: number; gameMatched: boolean }>(
+        "import_profile",
+        { path },
+      );
+      await reload();
+      toast.success(
+        result.gameMatched
+          ? "Profile imported"
+          : "Profile imported without a game link; choose its game in Edit",
+      );
+    } catch (error) {
+      toast.error(String(error));
+    }
+  }
+  async function exportFile(profile: Profile) {
+    try {
+      const base = profile.name.replace(/[^a-z0-9_-]+/gi, "-").slice(0, 60);
+      const destination = await pickExportPath(
+        `${base || "profile"}.bendprofile`,
+        "Bend profiles",
+        "bendprofile",
+      );
+      if (!destination) return;
+      await invoke("export_profile", { id: profile.id, destination });
+      toast.success("Profile exported");
+    } catch (error) {
+      toast.error(String(error));
+    }
+  }
   return (
     <>
       <Heading
@@ -654,9 +704,18 @@ function ProfilesScreen({
         title="Profiles"
         description="Store values for future trainer integrations. Profiles do not alter games yet."
         action={
-          <button className="button primary" onClick={() => open("new")}>
-            <Plus size={17} /> New profile
-          </button>
+          <div className="heading-actions">
+            <button
+              className="button secondary"
+              onClick={importFile}
+              disabled={!isTauri()}
+            >
+              <Upload size={17} /> Import
+            </button>
+            <button className="button primary" onClick={() => open("new")}>
+              <Plus size={17} /> New profile
+            </button>
+          </div>
         }
       />
       {profiles.length === 0 ? (
@@ -691,6 +750,21 @@ function ProfilesScreen({
                   onClick={() => open(profile)}
                 >
                   Edit
+                </button>
+                <button
+                  className="icon-button"
+                  aria-label={`Duplicate ${profile.name}`}
+                  onClick={() => duplicate(profile)}
+                >
+                  <Copy size={17} />
+                </button>
+                <button
+                  className="icon-button"
+                  aria-label={`Export ${profile.name}`}
+                  onClick={() => exportFile(profile)}
+                  disabled={!isTauri()}
+                >
+                  <Download size={17} />
                 </button>
                 <button
                   className="icon-button"

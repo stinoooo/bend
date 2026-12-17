@@ -613,6 +613,11 @@
   justify-content: space-between;
   margin-top: 18px;
 }
+.heading-actions {
+  display: flex;
+  gap: 9px;
+  flex-wrap: wrap;
+}
 .field-heading {
   display: flex;
   justify-content: space-between;
