@@ -1,0 +1,39 @@
+# Bend
+
+**Play your way.** Bend is a local-first Windows desktop application for organising single-player PC games and, over time, customising supported offline sessions.
+
+## Current state
+
+Version 0.1.0 provides a Tauri desktop shell, original visual identity, local game library, local profile storage, settings, a separate Bend Lab workspace, and a narrow save editor for Bend's own sandbox game. Games can be added by executable path, favourited, searched, and removed from the library. Profiles store numeric values but do not apply them to games. The fictional worlds on Home are artwork concepts, not playable games or supported integrations.
+
+Memory scanning, process attachment, trainer activation, save editing for commercial games, signed updates, and commercial game integrations are **not implemented**. Bend does not modify game memory. See [the roadmap](docs/ROADMAP.md).
+
+## Sandbox game and saves
+
+The original command-line sandbox in `apps/sandbox-game` supports travel, gathering, rest, and save/load. Run it with `cargo run` from that folder; type `help` for commands. Its `.bendsave` files use a version 1 JSON format. In the Bend desktop Save editor, enter the full path to a `.bendsave` file to preview it, edit bounded numeric fields, and save. Bend creates a same-folder backup before replacement and can restore the most recent backup from that editing session. Close the sandbox before editing its save.
+
+## Run locally
+
+Requires Windows 11 x64, Rust stable with the MSVC toolchain, Node.js, Microsoft C++ Build Tools, and WebView2.
+
+```powershell
+cd apps/desktop
+npm ci
+npm run tauri dev
+```
+
+For a browser layout preview, run `npm run dev`. The preview uses browser local storage; the desktop build stores data in a versioned SQLite database in the application data directory. The native backend validates game paths before adding them.
+
+## Checks
+
+```powershell
+cd apps/desktop
+npm run build
+npm run lint
+cd src-tauri
+cargo test
+cd ../../sandbox-game
+cargo test
+```
+
+The application is unsigned in development. No update endpoint or signing keys are configured.

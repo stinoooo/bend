@@ -1,0 +1,80 @@
+.save-open {
+  display: flex;
+  gap: 10px;
+  margin-top: 18px;
+}
+.save-open input,
+.save-fields input {
+  min-width: 0;
+  background: #101820;
+  border: 1px solid #3b4a59;
+  border-radius: 7px;
+  color: var(--ivory);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.save-open input {
+  flex: 1;
+  font-family: "JetBrains Mono Variable", monospace;
+}
+.save-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+}
+.save-header p {
+  margin: 0 0 18px;
+}
+.save-fields {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.save-fields label {
+  display: grid;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 650;
+}
+.save-fields small {
+  font-size: 10px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.save-inventory {
+  border-top: 1px solid var(--border);
+  margin-top: 22px;
+  padding-top: 16px;
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+}
+.save-inventory span {
+  color: var(--muted);
+}
+.save-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 9px;
+  margin-top: 25px;
+}
+.backup-path {
+  font-family: "JetBrains Mono Variable", monospace;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 680px) {
+  .save-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .save-open {
+    flex-direction: column;
+  }
+}
+@media (max-width: 420px) {
+  .save-fields {
+    grid-template-columns: 1fr;
+  }
+  .save-actions {
+    flex-direction: column-reverse;
+  }
+}

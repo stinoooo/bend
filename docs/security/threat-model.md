@@ -1,0 +1,20 @@
+# Threat model (foundation)
+
+## Assets and trust boundaries
+
+The user owns local game paths, future trainer manifests and save files. The Tauri webview is a lower-trust input source; Rust commands validate input and own the SQLite connection. Artwork is bundled locally. Bend has no account, telemetry, network service, updater endpoint, or remote script execution in v0.1.
+
+## Current controls
+
+- Tauri exposes only the application commands and `core:default` capability to the main window.
+- The desktop content security policy limits content to bundled resources and local IPC.
+- Game names and profile values are bounded. Native game entries require an existing `.exe` path.
+- Database writes use parameterised SQL. Data lives in the application data directory.
+- The sandbox save adapter accepts only bounded version 1 `.bendsave` data, checks for intervening file changes, creates a backup before replacing a file, and restricts restore to a backup beside the original. Its write and restore flow has a native test.
+- No process handles, memory writes, or game launches are available yet.
+
+## Later gates
+
+Before enabling process attachment, add process identity verification, allowlisted access rights, protected-process exclusions, lifecycle cleanup, cancellation, and native integration tests. Before enabling imported trainers or scripts, validate manifests, require review, and sandbox scripting. Before adding other save adapters, validate each format and test backup and restoration behaviour. Before distributing an updater, configure signed artifacts and verify recovery behaviour.
+
+These gates are implementation requirements, not claims that the current version already provides them.

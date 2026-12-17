@@ -1,0 +1,276 @@
+use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex};
+use tauri::{Manager, State};
+
+mod save;
+
+struct Store(Mutex<Connection>);
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Game {
+    id: i64,
+    name: String,
+    executable_path: String,
+    favorite: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Profile {
+    id: i64,
+    name: String,
+    game_id: Option<i64>,
+    values: BTreeMap<String, f64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Settings {
+    reduced_motion: bool,
+    text_scale: u8,
+}
+
+fn database(connection: &Connection) -> Result<(), String> {
+    connection.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         CREATE TABLE IF NOT EXISTS schema_version (version INTEGER NOT NULL);
+         INSERT INTO schema_version(version) SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM schema_version);
+         CREATE TABLE IF NOT EXISTS games (
+           id INTEGER PRIMARY KEY,
+           name TEXT NOT NULL,
+           executable_path TEXT NOT NULL UNIQUE,
+           favorite INTEGER NOT NULL DEFAULT 0
+         );
+         CREATE TABLE IF NOT EXISTS profiles (
+           id INTEGER PRIMARY KEY,
+           name TEXT NOT NULL,
+           game_id INTEGER REFERENCES games(id) ON DELETE SET NULL,
+           values_json TEXT NOT NULL DEFAULT '{}'
+         );
+         CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+    ).map_err(|error| error.to_string())
+}
+
+fn lock<'a>(store: &'a State<'_, Store>) -> Result<std::sync::MutexGuard<'a, Connection>, String> {
+    store
+        .0
+        .lock()
+        .map_err(|_| "Local storage is unavailable".to_string())
+}
+
+#[tauri::command]
+fn list_games(store: State<'_, Store>) -> Result<Vec<Game>, String> {
+    let db = lock(&store)?;
+    let mut statement = db.prepare("SELECT id, name, executable_path, favorite FROM games ORDER BY favorite DESC, name COLLATE NOCASE").map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(Game {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                executable_path: row.get(2)?,
+                favorite: row.get(3)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_game(
+    store: State<'_, Store>,
+    name: String,
+    executable_path: String,
+) -> Result<Game, String> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 100 {
+        return Err("Game name must contain 1–100 characters".into());
+    }
+    let canonical = fs::canonicalize(PathBuf::from(executable_path.trim()))
+        .map_err(|_| "Select an existing executable file".to_string())?;
+    if !canonical.is_file()
+        || canonical
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("Select a Windows .exe file".into());
+    }
+    let path = canonical.to_string_lossy().to_string();
+    let db = lock(&store)?;
+    db.execute(
+        "INSERT INTO games(name, executable_path) VALUES (?1, ?2)",
+        params![name, path],
+    )
+    .map_err(|e| {
+        if e.to_string().contains("UNIQUE") {
+            "That executable is already in your library".to_string()
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok(Game {
+        id: db.last_insert_rowid(),
+        name: name.into(),
+        executable_path: path,
+        favorite: false,
+    })
+}
+
+#[tauri::command]
+fn remove_game(store: State<'_, Store>, id: i64) -> Result<(), String> {
+    let db = lock(&store)?;
+    db.execute("DELETE FROM games WHERE id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_favorite(store: State<'_, Store>, id: i64, favorite: bool) -> Result<(), String> {
+    let db = lock(&store)?;
+    db.execute(
+        "UPDATE games SET favorite = ?1 WHERE id = ?2",
+        params![favorite, id],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn list_profiles(store: State<'_, Store>) -> Result<Vec<Profile>, String> {
+    let db = lock(&store)?;
+    let mut statement = db
+        .prepare("SELECT id, name, game_id, values_json FROM profiles ORDER BY name COLLATE NOCASE")
+        .map_err(|e| e.to_string())?;
+    let rows = statement
+        .query_map([], |row| {
+            let json: String = row.get(3)?;
+            let values = serde_json::from_str(&json).unwrap_or_default();
+            Ok(Profile {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                game_id: row.get(2)?,
+                values,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_profile(
+    store: State<'_, Store>,
+    id: Option<i64>,
+    name: String,
+    game_id: Option<i64>,
+    values: BTreeMap<String, f64>,
+) -> Result<i64, String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name.chars().count() > 100
+        || values.len() > 128
+        || values.values().any(|value| !value.is_finite())
+    {
+        return Err("Invalid profile name or values".into());
+    }
+    let json = serde_json::to_string(&values).map_err(|e| e.to_string())?;
+    let db = lock(&store)?;
+    if let Some(id) = id {
+        let count = db
+            .execute(
+                "UPDATE profiles SET name = ?1, game_id = ?2, values_json = ?3 WHERE id = ?4",
+                params![name, game_id, json, id],
+            )
+            .map_err(|e| e.to_string())?;
+        if count == 0 {
+            return Err("Profile not found".into());
+        }
+        Ok(id)
+    } else {
+        db.execute(
+            "INSERT INTO profiles(name, game_id, values_json) VALUES (?1, ?2, ?3)",
+            params![name, game_id, json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(db.last_insert_rowid())
+    }
+}
+
+#[tauri::command]
+fn delete_profile(store: State<'_, Store>, id: i64) -> Result<(), String> {
+    let db = lock(&store)?;
+    db.execute("DELETE FROM profiles WHERE id = ?1", [id])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+fn get_settings(store: State<'_, Store>) -> Result<Settings, String> {
+    let db = lock(&store)?;
+    let value: Option<String> = db
+        .query_row(
+            "SELECT value FROM preferences WHERE key = 'settings'",
+            [],
+            |row| row.get(0),
+        )
+        .ok();
+    Ok(value
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or(Settings {
+            reduced_motion: false,
+            text_scale: 100,
+        }))
+}
+
+#[tauri::command]
+fn save_settings(store: State<'_, Store>, settings: Settings) -> Result<(), String> {
+    if !(80..=150).contains(&settings.text_scale) {
+        return Err("Text scale must be between 80% and 150%".into());
+    }
+    let db = lock(&store)?;
+    db.execute("INSERT INTO preferences(key, value) VALUES ('settings', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", [serde_json::to_string(&settings).map_err(|e| e.to_string())?]).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let directory = app.path().app_data_dir()?;
+            fs::create_dir_all(&directory)?;
+            let connection = Connection::open(directory.join("bend.sqlite3"))?;
+            database(&connection).map_err(std::io::Error::other)?;
+            app.manage(Store(Mutex::new(connection)));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_games,
+            add_game,
+            remove_game,
+            set_favorite,
+            list_profiles,
+            save_profile,
+            delete_profile,
+            get_settings,
+            save_settings,
+            save::preview_sandbox_save,
+            save::write_sandbox_save,
+            save::restore_sandbox_backup
+        ])
+        .run(tauri::generate_context!())
+        .expect("Bend failed to start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn migrations_create_required_tables() {
+        let db = Connection::open_in_memory().unwrap();
+        database(&db).unwrap();
+        let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('games', 'profiles', 'preferences')", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 3);
+    }
+}

@@ -40,6 +40,10 @@ secrets.json
 secrets.*.json
 
 # Dependencies, generated output, and caches.
+apps/desktop/src/assets/hero.png
+apps/desktop/src-tauri/icons/android/
+apps/desktop/src-tauri/icons/ios/
+apps/desktop/src-tauri/icons/icon.icns
 node_modules/
 .npm/
 .pnpm-store/
@@ -57,7 +61,7 @@ coverage/
 .next/
 .nuxt/
 *.tsbuildinfo
-src-tauri/gen/schemas/
+apps/desktop/src-tauri/gen/schemas/
 .nyc_output/
 playwright-report/
 test-results/
@@ -71,6 +75,7 @@ test-results/
 *.sqlite3-*
 *.sav
 *.save
+*.bendsave
 diagnostics/
 crash-dumps/
 *.dmp

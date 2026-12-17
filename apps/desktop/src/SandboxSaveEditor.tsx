@@ -1,0 +1,224 @@
+import { useState } from "react";
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { RotateCcw, Save, ShieldCheck } from "lucide-react";
+import { toast } from "sonner";
+import "./SandboxSaveEditor.css";
+
+type SandboxSave = {
+  format: string;
+  version: number;
+  health: number;
+  stamina: number;
+  currency: number;
+  experience: number;
+  movement_speed: number;
+  resource_consumption: number;
+  inventory: string[];
+  turn: number;
+};
+type Preview = { save: SandboxSave; hash: string };
+const fields: {
+  key: keyof SandboxSave;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+}[] = [
+  { key: "health", label: "Health", min: 0, max: 100, step: 1 },
+  { key: "stamina", label: "Stamina", min: 0, max: 100, step: 1 },
+  { key: "currency", label: "Currency", min: 0, max: 2147483647, step: 1 },
+  { key: "experience", label: "Experience", min: 0, max: 2147483647, step: 1 },
+  {
+    key: "movement_speed",
+    label: "Movement speed",
+    min: 0.1,
+    max: 5,
+    step: 0.1,
+  },
+  {
+    key: "resource_consumption",
+    label: "Resource consumption",
+    min: 0.1,
+    max: 5,
+    step: 0.1,
+  },
+];
+
+export default function SandboxSaveEditor() {
+  const [path, setPath] = useState("");
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [edited, setEdited] = useState<SandboxSave | null>(null);
+  const [lastBackup, setLastBackup] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function open(event: React.FormEvent) {
+    event.preventDefault();
+    if (!isTauri()) {
+      toast.error("Open the desktop app to read a local save file");
+      return;
+    }
+    setBusy(true);
+    try {
+      const result = await invoke<Preview>("preview_sandbox_save", { path });
+      setPreview(result);
+      setEdited({ ...result.save });
+      setLastBackup("");
+      toast.success("Save opened for preview");
+    } catch (error) {
+      toast.error(String(error));
+      setPreview(null);
+      setEdited(null);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function write() {
+    if (!preview || !edited) return;
+    setBusy(true);
+    try {
+      const backup = await invoke<string>("write_sandbox_save", {
+        path,
+        save: edited,
+        expectedHash: preview.hash,
+      });
+      const result = await invoke<Preview>("preview_sandbox_save", { path });
+      setPreview(result);
+      setEdited({ ...result.save });
+      setLastBackup(backup);
+      toast.success("Save updated; original backed up");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restore() {
+    if (
+      !preview ||
+      !lastBackup ||
+      !window.confirm(
+        "Restore the previous save? Bend will back up the current version first.",
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await invoke<string>("restore_sandbox_backup", {
+        path,
+        backupPath: lastBackup,
+        expectedHash: preview.hash,
+      });
+      const result = await invoke<Preview>("preview_sandbox_save", { path });
+      setPreview(result);
+      setEdited({ ...result.save });
+      setLastBackup("");
+      toast.success("Previous save restored");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <div className="heading">
+        <div>
+          <span className="eyebrow">LOCAL SAVES</span>
+          <h1>Save editor</h1>
+          <p>
+            Preview and edit Bend Sandbox Game saves with automatic backups.
+          </p>
+        </div>
+      </div>
+      <div className="settings-panel">
+        <h2>Open a sandbox save</h2>
+        <p>
+          Close the sandbox game before editing. Only its version 1 .bendsave
+          format is supported.
+        </p>
+        <form className="save-open" onSubmit={open}>
+          <input
+            aria-label="Save file path"
+            required
+            value={path}
+            onChange={(event) => {
+              setPath(event.target.value);
+              setPreview(null);
+              setEdited(null);
+            }}
+            placeholder="C:\path\to\game.bendsave"
+          />
+          <button className="button primary" disabled={busy}>
+            Preview save
+          </button>
+        </form>
+      </div>
+      {preview && edited && (
+        <div className="settings-panel">
+          <div className="save-header">
+            <div>
+              <h2>Sandbox save · turn {edited.turn}</h2>
+              <p>
+                Review changes before writing. This edit is persistent until
+                restored.
+              </p>
+            </div>
+            <ShieldCheck color="var(--green)" />
+          </div>
+          <div className="save-fields">
+            {fields.map((field) => (
+              <label key={field.key}>
+                {field.label}
+                <input
+                  type="number"
+                  min={field.min}
+                  max={field.max}
+                  step={field.step}
+                  value={edited[field.key] as number}
+                  onChange={(event) =>
+                    setEdited({
+                      ...edited,
+                      [field.key]: Number(event.target.value),
+                    })
+                  }
+                />
+                <small>Original: {preview.save[field.key] as number}</small>
+              </label>
+            ))}
+          </div>
+          <div className="save-inventory">
+            <strong>Inventory</strong>
+            <span>
+              {edited.inventory.length ? edited.inventory.join(", ") : "Empty"}
+            </span>
+          </div>
+          <div className="save-actions">
+            <button
+              className="button secondary"
+              disabled={!lastBackup || busy}
+              onClick={restore}
+            >
+              <RotateCcw size={16} /> Restore previous
+            </button>
+            <button
+              className="button primary"
+              disabled={
+                busy ||
+                fields.every(
+                  (field) => edited[field.key] === preview.save[field.key],
+                )
+              }
+              onClick={write}
+            >
+              <Save size={16} /> Save changes
+            </button>
+          </div>
+          {lastBackup && <p className="backup-path">Backup: {lastBackup}</p>}
+        </div>
+      )}
+    </>
+  );
+}

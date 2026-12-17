@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: apps/desktop
+      - name: Lint and build frontend
+        run: |
+          npm run lint
+          npm run format:check
+          npm run build
+        working-directory: apps/desktop
+      - name: Check native formatting and tests
+        run: |
+          cargo fmt --check
+          cargo test --locked
+        working-directory: apps/desktop/src-tauri
+      - name: Check sandbox formatting and tests
+        run: |
+          cargo fmt --check
+          cargo test --locked
+        working-directory: apps/sandbox-game
+      - name: Build Windows desktop application
+        run: npm run tauri build -- --debug --no-bundle
+        working-directory: apps/desktop
