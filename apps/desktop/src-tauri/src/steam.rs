@@ -51,10 +51,10 @@ pub struct BuildFingerprint {
     game_id: i64,
     executable_path: String,
     size_bytes: u64,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 
-fn fingerprint(path: &str, game_id: i64) -> Result<BuildFingerprint, String> {
+pub(crate) fn fingerprint(path: &str, game_id: i64) -> Result<BuildFingerprint, String> {
     let canonical = fs::canonicalize(path).map_err(|_| "Game executable is unavailable")?;
     if !canonical.to_string_lossy().eq_ignore_ascii_case(path)
         || !canonical.is_file()

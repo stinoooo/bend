@@ -24,6 +24,21 @@ type Adjustment = {
   original: number;
   replacement: number;
 };
+type Trainer = {
+  id: number;
+  trust: "personal" | "unverified_import";
+  manifest: {
+    name: string;
+    supportedExecutable: string;
+    supportedSha256?: string;
+    adjustments: {
+      id: string;
+      name: string;
+      expected: number;
+      replacement: number;
+    }[];
+  };
+};
 
 export default function LibraryLab() {
   const [processes, setProcesses] = useState<LibraryProcess[]>([]);
@@ -35,10 +50,21 @@ export default function LibraryLab() {
   const [selectedAddress, setSelectedAddress] = useState("");
   const [replacement, setReplacement] = useState("");
   const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
+  const [trainers, setTrainers] = useState<Trainer[]>([]);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const process = processes.find(
     (item) => `${item.gameId}:${item.pid}:${item.startTime}` === selected,
+  );
+  const executableName = process?.executablePath.split(/[\\/]/).pop();
+  const matchingDefinitions = trainers.flatMap((trainer) =>
+    trainer.manifest.supportedSha256 &&
+    trainer.manifest.supportedExecutable.toLowerCase() ===
+      executableName?.toLowerCase()
+      ? trainer.manifest.adjustments
+          .filter((item) => item.expected === scannedValue)
+          .map((item) => ({ trainer, item }))
+      : [],
   );
 
   useEffect(() => {
@@ -48,6 +74,9 @@ export default function LibraryLab() {
       .catch((error) => toast.error(String(error)));
     void invoke<Adjustment | null>("current_library_adjustment")
       .then(setAdjustment)
+      .catch((error) => toast.error(String(error)));
+    void invoke<Trainer[]>("list_trainers")
+      .then(setTrainers)
       .catch((error) => toast.error(String(error)));
   }, []);
 
@@ -189,6 +218,50 @@ export default function LibraryLab() {
     }
   }
 
+  async function refreshTrainers() {
+    try {
+      setTrainers(await invoke<Trainer[]>("list_trainers"));
+    } catch (error) {
+      toast.error(String(error));
+    }
+  }
+
+  async function applyTrainer(
+    trainer: Trainer,
+    item: Trainer["manifest"]["adjustments"][number],
+  ) {
+    if (!process || !acknowledged || !selectedAddress) return;
+    if (
+      !window.confirm(
+        `Apply ${item.name} from ${trainer.manifest.name} to 0x${selectedAddress}?\n\n${trainer.trust === "personal" ? "Personal definition" : "Unverified imported definition"}\nExpected: ${item.expected}\nReplacement: ${item.replacement}\n\nBend will check the executable SHA-256 and current value before writing.`,
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const applied = await invoke<Adjustment>(
+        "apply_library_trainer_adjustment",
+        {
+          id: trainer.id,
+          adjustmentId: item.id,
+          gameId: process.gameId,
+          pid: process.pid,
+          startTime: process.startTime,
+          address: selectedAddress,
+          acknowledged,
+        },
+      );
+      setAdjustment(applied);
+      setResult(null);
+      setSelectedAddress("");
+      toast.success("Trainer value applied and verified");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="settings-panel">
       <h2>Library process investigation</h2>
@@ -323,6 +396,46 @@ export default function LibraryLab() {
           >
             Apply once
           </button>
+        </div>
+      )}
+      {selectedAddress && scannedValue !== null && !adjustment && (
+        <div className="settings-panel">
+          <div className="lab-controls">
+            <h3>Build-bound trainer definitions</h3>
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={refreshTrainers}
+            >
+              <RefreshCw size={15} /> Refresh definitions
+            </button>
+          </div>
+          {matchingDefinitions.length === 0 ? (
+            <p>
+              No stored definition matches this executable name and scanned
+              value. Create or import one below, then refresh. A SHA-256
+              fingerprint is required for library games.
+            </p>
+          ) : (
+            matchingDefinitions.map(({ trainer, item }) => (
+              <div className="lab-controls" key={`${trainer.id}:${item.id}`}>
+                <span>
+                  {trainer.manifest.name} · {item.name}: {item.expected} →{" "}
+                  {item.replacement} ·{" "}
+                  {trainer.trust === "personal"
+                    ? "Personal"
+                    : "Unverified import"}
+                </span>
+                <button
+                  className="button secondary"
+                  disabled={busy || !acknowledged}
+                  onClick={() => applyTrainer(trainer, item)}
+                >
+                  Check build and apply
+                </button>
+              </div>
+            ))
+          )}
         </div>
       )}
       {adjustment && (

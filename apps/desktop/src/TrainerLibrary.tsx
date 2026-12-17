@@ -25,6 +25,7 @@ type Trainer = {
     author: string;
     version: string;
     supportedExecutable: string;
+    supportedSha256?: string;
     adjustments: Adjustment[];
   };
   sha256: string;
@@ -259,6 +260,12 @@ export default function TrainerLibrary({
                     : "Unverified import"}{" "}
                   · Inactive
                 </span>
+                {trainer.manifest.supportedSha256 && (
+                  <small title={trainer.manifest.supportedSha256}>
+                    Bound to executable SHA-256{" "}
+                    {trainer.manifest.supportedSha256}
+                  </small>
+                )}
                 <details>
                   <summary>Review definitions</summary>
                   {trainer.manifest.adjustments.map((item) => (
