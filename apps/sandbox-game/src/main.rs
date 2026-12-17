@@ -129,6 +129,8 @@ fn main() {
     println!("Bend Sandbox Game — an original offline development target");
     println!("Commands: status, travel, gather, rest, save <file.bendsave>, load <file.bendsave>, help, quit");
     let mut state = Box::new(SandboxSave::default());
+    // A distinct heap value gives Bend Lab a controlled memory target without touching save data.
+    let lab_probe = Box::new(0x1A2B_3C4D_i32);
     loop {
         print!("sandbox> ");
         if io::stdout().flush().is_err() {
@@ -141,7 +143,7 @@ fn main() {
         let line = line.trim();
         let (command, argument) = line.split_once(' ').unwrap_or((line, ""));
         match command {
-            "status" => println!("Turn {} | health {} | stamina {} | tokens {} | experience {} | speed {:.1} | consumption {:.1} | inventory {:?}", state.turn, state.health, state.stamina, state.currency, state.experience, state.movement_speed, state.resource_consumption, state.inventory),
+            "status" => println!("Turn {} | health {} | stamina {} | tokens {} | experience {} | speed {:.1} | consumption {:.1} | inventory {:?} | lab probe {}", state.turn, state.health, state.stamina, state.currency, state.experience, state.movement_speed, state.resource_consumption, state.inventory, lab_probe),
             "travel" => state.travel(),
             "gather" => state.gather(),
             "rest" => state.rest(),

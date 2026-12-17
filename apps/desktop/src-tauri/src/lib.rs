@@ -283,6 +283,7 @@ pub fn run() {
             database(&connection).map_err(std::io::Error::other)?;
             app.manage(Store(Mutex::new(connection)));
             app.manage(lab::ScanControl::default());
+            app.manage(lab::AdjustmentState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -291,6 +292,10 @@ pub fn run() {
             lab::list_sandbox_processes,
             lab::scan_sandbox_exact,
             lab::cancel_sandbox_scan,
+            lab::current_sandbox_adjustment,
+            lab::apply_sandbox_value,
+            lab::restore_sandbox_value,
+            lab::discard_sandbox_adjustment,
             lab::refine_sandbox_exact,
             steam::discover_steam_candidates,
             add_game,
