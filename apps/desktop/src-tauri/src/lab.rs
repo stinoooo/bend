@@ -35,15 +35,15 @@ const MAX_DURATION: Duration = Duration::from_secs(8);
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SandboxProcess {
-    pid: u32,
-    start_time: u64,
+    pub(crate) pid: u32,
+    pub(crate) start_time: u64,
     executable_path: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanResult {
-    addresses: Vec<String>,
+    pub(crate) addresses: Vec<String>,
     bytes_scanned: usize,
     limited: bool,
     cancelled: bool,
@@ -193,7 +193,12 @@ fn matching_addresses(base: usize, bytes: &[u8], value: i32, out: &mut Vec<Strin
     }
 }
 
-fn scan(pid: u32, start_time: u64, value: i32, cancel: &AtomicBool) -> Result<ScanResult, String> {
+pub(crate) fn scan(
+    pid: u32,
+    start_time: u64,
+    value: i32,
+    cancel: &AtomicBool,
+) -> Result<ScanResult, String> {
     let identity = sandbox_process(pid, start_time)?;
     let handle = ProcessHandle::open(pid)?;
     let started = Instant::now();
@@ -403,6 +408,17 @@ pub fn apply_sandbox_value(
     expected: i32,
     replacement: i32,
 ) -> Result<AppliedAdjustment, String> {
+    apply_sandbox_value_inner(&state, pid, start_time, address, expected, replacement)
+}
+
+pub(crate) fn apply_sandbox_value_inner(
+    state: &AdjustmentState,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    expected: i32,
+    replacement: i32,
+) -> Result<AppliedAdjustment, String> {
     let mut active = state
         .0
         .lock()
@@ -440,6 +456,10 @@ pub fn apply_sandbox_value(
 
 #[tauri::command]
 pub fn restore_sandbox_value(state: State<'_, AdjustmentState>) -> Result<(), String> {
+    restore_sandbox_value_inner(&state)
+}
+
+pub(crate) fn restore_sandbox_value_inner(state: &AdjustmentState) -> Result<(), String> {
     let mut active = state
         .0
         .lock()

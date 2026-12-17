@@ -240,11 +240,29 @@ pub fn apply_sandbox_trainer_adjustment(
     start_time: u64,
     address: String,
 ) -> Result<lab::AppliedAdjustment, String> {
-    let (expected, replacement) = {
-        let db = lock(&store)?;
-        sandbox_adjustment(&db, id, &adjustment_id)?
-    };
-    lab::apply_sandbox_value(state, pid, start_time, address, expected, replacement)
+    let db = lock(&store)?;
+    apply_sandbox_trainer_adjustment_inner(
+        &db,
+        &state,
+        id,
+        &adjustment_id,
+        pid,
+        start_time,
+        address,
+    )
+}
+
+fn apply_sandbox_trainer_adjustment_inner(
+    db: &Connection,
+    state: &lab::AdjustmentState,
+    id: i64,
+    adjustment_id: &str,
+    pid: u32,
+    start_time: u64,
+    address: String,
+) -> Result<lab::AppliedAdjustment, String> {
+    let (expected, replacement) = sandbox_adjustment(db, id, adjustment_id)?;
+    lab::apply_sandbox_value_inner(state, pid, start_time, address, expected, replacement)
 }
 
 fn export_trainer_to_path(db: &Connection, id: i64, destination: String) -> Result<String, String> {
@@ -387,5 +405,47 @@ mod tests {
         other.game_id = "other-game".into();
         let other_id = insert_manifest(&db, &other, "other-test", "personal").unwrap();
         assert!(sandbox_adjustment(&db, other_id, "lab-probe").is_err());
+    }
+
+    #[test]
+    fn applies_and_restores_definition_in_live_sandbox_when_configured() {
+        let Ok(pid) = std::env::var("BEND_SANDBOX_TEST_PID") else {
+            return;
+        };
+        let pid: u32 = pid.parse().unwrap();
+        let process = lab::list_sandbox_processes()
+            .unwrap()
+            .into_iter()
+            .find(|candidate| candidate.pid == pid)
+            .expect("sandbox process must be running");
+        let db = Connection::open_in_memory().unwrap();
+        crate::database(&db).unwrap();
+        let id = insert_manifest(&db, &example(), "live-sandbox-test", "personal").unwrap();
+        let addresses = lab::scan(
+            pid,
+            process.start_time,
+            439041101,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+        .addresses;
+        let state = lab::AdjustmentState::default();
+        let applied = addresses.iter().find_map(|address| {
+            apply_sandbox_trainer_adjustment_inner(
+                &db,
+                &state,
+                id,
+                "lab-probe",
+                pid,
+                process.start_time,
+                address.clone(),
+            )
+            .ok()
+        });
+        assert!(
+            applied.is_some(),
+            "expected a writable sandbox probe address"
+        );
+        lab::restore_sandbox_value_inner(&state).unwrap();
     }
 }
