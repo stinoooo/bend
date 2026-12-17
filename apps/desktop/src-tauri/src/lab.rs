@@ -326,16 +326,31 @@ impl Drop for ProcessHandle {
     }
 }
 
-fn matching_addresses(base: usize, bytes: &[u8], value: i32, out: &mut Vec<String>) {
-    let needle = value.to_le_bytes();
-    for (offset, window) in bytes.windows(4).enumerate() {
-        if (base + offset).is_multiple_of(4) && window == needle {
+fn matching_addresses(base: usize, bytes: &[u8], needle: &[u8], out: &mut Vec<String>) {
+    for (offset, window) in bytes.windows(needle.len()).enumerate() {
+        if (base + offset).is_multiple_of(needle.len()) && window == needle {
             out.push(format!("{:X}", base + offset));
             if out.len() >= MAX_RESULTS {
                 break;
             }
         }
     }
+}
+
+fn match_chunk(
+    base: usize,
+    bytes: &[u8],
+    prior: &[u8],
+    needle: &[u8],
+    out: &mut Vec<String>,
+) -> Vec<u8> {
+    let mut chunk = Vec::with_capacity(prior.len() + bytes.len());
+    chunk.extend_from_slice(prior);
+    chunk.extend_from_slice(bytes);
+    if chunk.len() >= needle.len() {
+        matching_addresses(base - prior.len(), &chunk, needle, out);
+    }
+    chunk[chunk.len().saturating_sub(needle.len() - 1)..].to_vec()
 }
 
 pub(crate) fn scan(
@@ -361,6 +376,19 @@ fn scan_target(
     cancel: &AtomicBool,
     stored_path: Option<&str>,
 ) -> Result<ScanResult, String> {
+    scan_pattern_target(pid, start_time, &value.to_le_bytes(), cancel, stored_path)
+}
+
+fn scan_pattern_target(
+    pid: u32,
+    start_time: u64,
+    needle: &[u8],
+    cancel: &AtomicBool,
+    stored_path: Option<&str>,
+) -> Result<ScanResult, String> {
+    if needle.is_empty() || needle.len() > 8 {
+        return Err("Unsupported scan value size".into());
+    }
     let identity = verify_identity(pid, start_time, stored_path)?;
     let handle = ProcessHandle::open(pid)?;
     let started = Instant::now();
@@ -408,6 +436,7 @@ fn scan_target(
             continue;
         }
         let mut offset = 0;
+        let mut overlap = Vec::new();
         while offset < info.RegionSize
             && bytes_scanned < MAX_SCAN_BYTES
             && addresses.len() < MAX_RESULTS
@@ -419,9 +448,22 @@ fn scan_target(
                 .min(MAX_SCAN_BYTES - bytes_scanned);
             let mut buffer = vec![0u8; count];
             let actual = handle.read(base + offset, &mut buffer);
-            if actual >= 4 {
-                matching_addresses(base + offset, &buffer[..actual], value, &mut addresses);
+            if actual > 0 {
+                let next_overlap = match_chunk(
+                    base + offset,
+                    &buffer[..actual],
+                    &overlap,
+                    needle,
+                    &mut addresses,
+                );
+                overlap = if actual == count {
+                    next_overlap
+                } else {
+                    Vec::new()
+                };
                 bytes_scanned += actual;
+            } else {
+                overlap = Vec::new();
             }
             offset += count;
         }
@@ -465,6 +507,51 @@ pub async fn scan_library_exact(
     }
     let outcome = tauri::async_runtime::spawn_blocking(move || {
         scan_target(pid, start_time, value, &cancel, Some(&stored_path))
+    })
+    .await
+    .map_err(|error| error.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    outcome?
+}
+
+fn float_bytes(value: f32) -> Result<[u8; 4], String> {
+    if !value.is_finite() {
+        return Err("Enter a finite 32-bit floating-point value".into());
+    }
+    Ok(value.to_le_bytes())
+}
+
+#[tauri::command]
+pub async fn scan_library_float(
+    store: State<'_, Store>,
+    control: State<'_, ScanControl>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value: f32,
+) -> Result<ScanResult, String> {
+    let needle = float_bytes(value)?;
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    registered_process(pid, start_time, &stored_path)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        scan_pattern_target(pid, start_time, &needle, &cancel, Some(&stored_path))
     })
     .await
     .map_err(|error| error.to_string());
@@ -549,6 +636,23 @@ pub fn refine_library_exact(
     refine_target(pid, start_time, value, addresses, Some(&stored_path))
 }
 
+#[tauri::command]
+pub fn refine_library_float(
+    store: State<'_, Store>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value: f32,
+    addresses: Vec<String>,
+) -> Result<ScanResult, String> {
+    let needle = float_bytes(value)?;
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    refine_pattern_target(pid, start_time, &needle, addresses, Some(&stored_path))
+}
+
 fn refine_target(
     pid: u32,
     start_time: u64,
@@ -556,6 +660,25 @@ fn refine_target(
     addresses: Vec<String>,
     stored_path: Option<&str>,
 ) -> Result<ScanResult, String> {
+    refine_pattern_target(
+        pid,
+        start_time,
+        &value.to_le_bytes(),
+        addresses,
+        stored_path,
+    )
+}
+
+fn refine_pattern_target(
+    pid: u32,
+    start_time: u64,
+    needle: &[u8],
+    addresses: Vec<String>,
+    stored_path: Option<&str>,
+) -> Result<ScanResult, String> {
+    if needle.is_empty() || needle.len() > 8 {
+        return Err("Unsupported scan value size".into());
+    }
     if addresses.len() > MAX_RESULTS {
         return Err("Too many addresses to refine".into());
     }
@@ -565,14 +688,14 @@ fn refine_target(
     let mut bytes_scanned = 0;
     for text in addresses {
         let address = usize::from_str_radix(&text, 16).map_err(|_| "Invalid scan address")?;
-        let mut bytes = [0u8; 4];
-        let actual = if address.is_multiple_of(4) {
-            handle.read(address, &mut bytes)
+        let mut bytes = [0u8; 8];
+        let actual = if address.is_multiple_of(needle.len()) {
+            handle.read(address, &mut bytes[..needle.len()])
         } else {
             0
         };
         bytes_scanned += actual;
-        if actual == 4 && i32::from_le_bytes(bytes) == value {
+        if actual == needle.len() && &bytes[..actual] == needle {
             result.push(text);
         }
     }
@@ -860,8 +983,35 @@ mod tests {
     #[test]
     fn exact_match_uses_aligned_i32_values() {
         let mut found = Vec::new();
-        matching_addresses(0x1000, &[7, 0, 0, 0, 0, 7, 0, 0, 7, 0, 0, 0], 7, &mut found);
+        matching_addresses(
+            0x1000,
+            &[7, 0, 0, 0, 0, 7, 0, 0, 7, 0, 0, 0],
+            &7i32.to_le_bytes(),
+            &mut found,
+        );
         assert_eq!(found, ["1000", "1008"]);
+    }
+
+    #[test]
+    fn exact_float_matches_only_aligned_bytes() {
+        let needle = float_bytes(1.5).unwrap();
+        let mut bytes = vec![0u8; 16];
+        bytes[4..8].copy_from_slice(&needle);
+        bytes[9..13].copy_from_slice(&needle);
+        let mut found = Vec::new();
+        matching_addresses(0x1000, &bytes, &needle, &mut found);
+        assert_eq!(found, ["1004"]);
+        assert!(float_bytes(f32::NAN).is_err());
+    }
+
+    #[test]
+    fn scan_matches_value_split_across_chunks_once() {
+        let needle = 1.5f32.to_le_bytes();
+        let mut found = Vec::new();
+        let prior = match_chunk(0x1000, &needle[..2], &[], &needle, &mut found);
+        assert!(found.is_empty());
+        let _ = match_chunk(0x1002, &needle[2..], &prior, &needle, &mut found);
+        assert_eq!(found, ["1000"]);
     }
 
     #[test]
@@ -905,6 +1055,24 @@ mod tests {
         );
         let refined = refine_sandbox_exact(pid, target.start_time, 100, result.addresses).unwrap();
         assert!(!refined.addresses.is_empty());
+        let float_result = scan_pattern_target(
+            pid,
+            target.start_time,
+            &1.0f32.to_le_bytes(),
+            &AtomicBool::new(false),
+            None,
+        )
+        .unwrap();
+        assert!(!float_result.addresses.is_empty());
+        let float_refined = refine_pattern_target(
+            pid,
+            target.start_time,
+            &1.0f32.to_le_bytes(),
+            float_result.addresses,
+            None,
+        )
+        .unwrap();
+        assert!(!float_refined.addresses.is_empty());
         let registered_path = fs::canonicalize(&target.executable_path)
             .unwrap()
             .to_string_lossy()
