@@ -1,8 +1,12 @@
-//! Read-only, bounded investigation of Bend's original sandbox process.
+//! Bounded Windows memory investigation. Writes remain sandbox-only.
+use crate::{lock, Store};
+use rusqlite::Connection;
 use serde::Serialize;
 use std::{
     ffi::c_void,
+    fs,
     mem::size_of,
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -37,6 +41,16 @@ const MAX_DURATION: Duration = Duration::from_secs(8);
 pub struct SandboxProcess {
     pub(crate) pid: u32,
     pub(crate) start_time: u64,
+    executable_path: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryProcess {
+    game_id: i64,
+    name: String,
+    pid: u32,
+    start_time: u64,
     executable_path: String,
 }
 
@@ -83,6 +97,123 @@ fn sandbox_process(pid: u32, start_time: u64) -> Result<SandboxProcess, String> 
         start_time,
         executable_path: path.to_string_lossy().to_string(),
     })
+}
+
+fn eligible_game_executable(path: &Path) -> bool {
+    let filename = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(
+        filename.as_str(),
+        "lsass.exe"
+            | "csrss.exe"
+            | "services.exe"
+            | "winlogon.exe"
+            | "msmpeng.exe"
+            | "securityhealthservice.exe"
+            | "beservice.exe"
+            | "easyanticheat.exe"
+            | "easyanticheat_eos.exe"
+            | "vgc.exe"
+            | "vgtray.exe"
+            | "steam.exe"
+            | "steamwebhelper.exe"
+            | "epicgameslauncher.exe"
+            | "explorer.exe"
+            | "cmd.exe"
+            | "powershell.exe"
+            | "pwsh.exe"
+            | "regedit.exe"
+            | "taskmgr.exe"
+            | "msedgewebview2.exe"
+            | "bend-desktop.exe"
+    ) {
+        return false;
+    }
+    let lower = path
+        .to_string_lossy()
+        .replace('/', "\\")
+        .to_ascii_lowercase();
+    if lower.contains("\\microsoft\\windows defender\\") {
+        return false;
+    }
+    if let Ok(windows) = std::env::var("WINDIR") {
+        if let Ok(windows) = fs::canonicalize(windows) {
+            let prefix = format!("{}\\", windows.to_string_lossy().to_ascii_lowercase());
+            if lower.starts_with(&prefix) {
+                return false;
+            }
+        }
+    }
+    filename.ends_with(".exe")
+}
+
+fn registered_process(pid: u32, start_time: u64, stored_path: &str) -> Result<String, String> {
+    let canonical =
+        fs::canonicalize(stored_path).map_err(|_| "The registered executable is unavailable")?;
+    if !canonical
+        .to_string_lossy()
+        .eq_ignore_ascii_case(stored_path)
+        || !eligible_game_executable(&canonical)
+    {
+        return Err("This executable is not eligible for memory inspection".into());
+    }
+    let system = System::new_all().map_err(|error| error.to_string())?;
+    let process = system
+        .process(Pid::from_u32(pid))
+        .ok_or("The selected game process is no longer running")?;
+    let executable = process.exe().ok_or("Cannot identify game executable")?;
+    let actual = fs::canonicalize(executable).map_err(|_| "Cannot resolve game executable")?;
+    if process.start_time() != start_time
+        || !actual.to_string_lossy().eq_ignore_ascii_case(stored_path)
+    {
+        return Err("The selected game process changed. Refresh the process list".into());
+    }
+    Ok(actual.to_string_lossy().to_string())
+}
+
+fn game_executable(db: &Connection, game_id: i64) -> Result<String, String> {
+    db.query_row(
+        "SELECT executable_path FROM games WHERE id = ?1",
+        [game_id],
+        |row| row.get(0),
+    )
+    .map_err(|_| "Game not found in your library".into())
+}
+
+#[tauri::command]
+pub fn list_library_processes(store: State<'_, Store>) -> Result<Vec<LibraryProcess>, String> {
+    let games = crate::list_games(store)?;
+    let system = System::new_all().map_err(|error| error.to_string())?;
+    let mut found = Vec::new();
+    for (pid, process) in system.processes() {
+        let Some(executable) = process.exe() else {
+            continue;
+        };
+        let Ok(path) = fs::canonicalize(executable) else {
+            continue;
+        };
+        if !eligible_game_executable(&path) {
+            continue;
+        }
+        for game in &games {
+            if path
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&game.executable_path)
+            {
+                found.push(LibraryProcess {
+                    game_id: game.id,
+                    name: game.name.clone(),
+                    pid: pid.as_u32(),
+                    start_time: process.start_time(),
+                    executable_path: game.executable_path.clone(),
+                });
+            }
+        }
+    }
+    found.sort_by(|left, right| left.name.cmp(&right.name).then(left.pid.cmp(&right.pid)));
+    Ok(found)
 }
 
 #[tauri::command]
@@ -199,7 +330,24 @@ pub(crate) fn scan(
     value: i32,
     cancel: &AtomicBool,
 ) -> Result<ScanResult, String> {
-    let identity = sandbox_process(pid, start_time)?;
+    scan_target(pid, start_time, value, cancel, None)
+}
+
+fn verify_identity(pid: u32, start_time: u64, stored_path: Option<&str>) -> Result<String, String> {
+    match stored_path {
+        Some(path) => registered_process(pid, start_time, path),
+        None => sandbox_process(pid, start_time).map(|process| process.executable_path),
+    }
+}
+
+fn scan_target(
+    pid: u32,
+    start_time: u64,
+    value: i32,
+    cancel: &AtomicBool,
+    stored_path: Option<&str>,
+) -> Result<ScanResult, String> {
+    let identity = verify_identity(pid, start_time, stored_path)?;
     let handle = ProcessHandle::open(pid)?;
     let started = Instant::now();
     let mut address = 0usize;
@@ -265,8 +413,8 @@ pub(crate) fn scan(
         }
     }
     // PID reuse or a process restart must invalidate addresses before the UI receives them.
-    if sandbox_process(pid, start_time)?.executable_path != identity.executable_path {
-        return Err("The sandbox process changed during scanning".into());
+    if verify_identity(pid, start_time, stored_path)? != identity {
+        return Err("The selected process changed during scanning".into());
     }
     Ok(ScanResult {
         addresses,
@@ -274,6 +422,43 @@ pub(crate) fn scan(
         limited: limited || regions >= MAX_REGIONS,
         cancelled: cancel.load(Ordering::Relaxed),
     })
+}
+
+#[tauri::command]
+pub async fn scan_library_exact(
+    store: State<'_, Store>,
+    control: State<'_, ScanControl>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value: i32,
+) -> Result<ScanResult, String> {
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    registered_process(pid, start_time, &stored_path)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        scan_target(pid, start_time, value, &cancel, Some(&stored_path))
+    })
+    .await
+    .map_err(|error| error.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    outcome?
 }
 
 #[tauri::command]
@@ -320,16 +505,47 @@ pub fn cancel_sandbox_scan(control: State<'_, ScanControl>) -> Result<bool, Stri
 }
 
 #[tauri::command]
+pub fn cancel_lab_scan(control: State<'_, ScanControl>) -> Result<bool, String> {
+    cancel_sandbox_scan(control)
+}
+
+#[tauri::command]
 pub fn refine_sandbox_exact(
     pid: u32,
     start_time: u64,
     value: i32,
     addresses: Vec<String>,
 ) -> Result<ScanResult, String> {
+    refine_target(pid, start_time, value, addresses, None)
+}
+
+#[tauri::command]
+pub fn refine_library_exact(
+    store: State<'_, Store>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value: i32,
+    addresses: Vec<String>,
+) -> Result<ScanResult, String> {
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    refine_target(pid, start_time, value, addresses, Some(&stored_path))
+}
+
+fn refine_target(
+    pid: u32,
+    start_time: u64,
+    value: i32,
+    addresses: Vec<String>,
+    stored_path: Option<&str>,
+) -> Result<ScanResult, String> {
     if addresses.len() > MAX_RESULTS {
         return Err("Too many addresses to refine".into());
     }
-    sandbox_process(pid, start_time)?;
+    verify_identity(pid, start_time, stored_path)?;
     let handle = ProcessHandle::open(pid)?;
     let mut result = Vec::new();
     let mut bytes_scanned = 0;
@@ -346,7 +562,7 @@ pub fn refine_sandbox_exact(
             result.push(text);
         }
     }
-    sandbox_process(pid, start_time)?;
+    verify_identity(pid, start_time, stored_path)?;
     Ok(ScanResult {
         bytes_scanned,
         addresses: result,
@@ -541,6 +757,29 @@ mod tests {
         );
         let refined = refine_sandbox_exact(pid, target.start_time, 100, result.addresses).unwrap();
         assert!(!refined.addresses.is_empty());
+        let registered_path = fs::canonicalize(&target.executable_path)
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let library_result = scan_target(
+            pid,
+            target.start_time,
+            100,
+            &AtomicBool::new(false),
+            Some(&registered_path),
+        )
+        .unwrap();
+        assert!(!library_result.addresses.is_empty());
+        let library_refined = refine_target(
+            pid,
+            target.start_time,
+            100,
+            library_result.addresses,
+            Some(&registered_path),
+        )
+        .unwrap();
+        assert!(!library_refined.addresses.is_empty());
+        assert!(registered_process(pid, target.start_time + 1, &registered_path).is_err());
         cancel.store(true, Ordering::Relaxed);
         let stopped = scan(pid, target.start_time, 100, &cancel).unwrap();
         assert!(stopped.cancelled);
@@ -562,5 +801,19 @@ mod tests {
         assert_eq!(handle.read_i32(address).unwrap(), probe + 1);
         handle.write_i32(address, probe).unwrap();
         assert_eq!(handle.read_i32(address).unwrap(), probe);
+    }
+
+    #[test]
+    fn refuses_system_and_security_processes() {
+        assert!(!eligible_game_executable(Path::new(
+            "C:\\Windows\\System32\\lsass.exe"
+        )));
+        assert!(!eligible_game_executable(Path::new(
+            "C:\\Games\\EasyAntiCheat.exe"
+        )));
+        assert!(!eligible_game_executable(Path::new("C:\\Games\\steam.exe")));
+        assert!(eligible_game_executable(Path::new(
+            "C:\\Games\\example-game.exe"
+        )));
     }
 }
