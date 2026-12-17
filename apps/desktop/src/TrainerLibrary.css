@@ -1,0 +1,54 @@
+.trainer-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 16px;
+}
+.trainer-import {
+  display: flex;
+  gap: 10px;
+  margin: 18px 0;
+}
+.trainer-import input {
+  flex: 1;
+  min-width: 100px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--ivory);
+  padding: 9px 11px;
+}
+.trainer-list {
+  display: grid;
+  gap: 10px;
+}
+.trainer-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 14px;
+}
+.trainer-item > div {
+  display: grid;
+  gap: 6px;
+}
+.trainer-item small,
+.trainer-item span {
+  color: var(--muted);
+  font-size: 11px;
+}
+.trainer-item details {
+  font-size: 11px;
+  color: var(--ivory);
+}
+@media (max-width: 650px) {
+  .trainer-heading,
+  .trainer-import {
+    flex-direction: column;
+  }
+  .trainer-import input {
+    width: 100%;
+  }
+}

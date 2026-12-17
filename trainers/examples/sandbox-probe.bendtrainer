@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "gameId": "bend-sandbox-game",
+  "name": "Sandbox probe example",
+  "author": "Bend project",
+  "version": "0.1.0",
+  "supportedExecutable": "bend-sandbox-game.exe",
+  "adjustments": [
+    {
+      "id": "lab-probe",
+      "name": "Lab probe",
+      "description": "Example manifest for the sandbox's dedicated test value. Import does not activate it.",
+      "valueType": "i32",
+      "expected": 439041101,
+      "replacement": 439041102,
+      "minimum": 0,
+      "maximum": 2147483647
+    }
+  ]
+}
