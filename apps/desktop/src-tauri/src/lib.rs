@@ -294,6 +294,7 @@ pub fn run() {
             get_settings,
             save_settings,
             save::preview_sandbox_save,
+            save::list_sandbox_backups,
             save::write_sandbox_save,
             save::restore_sandbox_backup
         ])

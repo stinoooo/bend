@@ -31,6 +31,13 @@ pub struct SavePreview {
     hash: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupInfo {
+    path: String,
+    modified_seconds: u64,
+}
+
 fn validate(save: &SandboxSave) -> Result<(), String> {
     if save.format != "bend-sandbox-save" || save.version != 1 {
         return Err("Unsupported save format".into());
@@ -129,6 +136,49 @@ fn replace_with_backup(path: &Path, contents: &[u8]) -> Result<String, String> {
 #[tauri::command]
 pub fn preview_sandbox_save(path: String) -> Result<SavePreview, String> {
     read(&resolve(&path)?)
+}
+
+#[tauri::command]
+pub fn list_sandbox_backups(path: String) -> Result<Vec<BackupInfo>, String> {
+    let path = resolve(&path)?;
+    let parent = path.parent().ok_or("Invalid save directory")?;
+    let prefix = format!(
+        "{}.",
+        path.file_name()
+            .ok_or("Invalid save filename")?
+            .to_string_lossy()
+    );
+    let mut backups = Vec::new();
+    for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(&prefix) || !name.ends_with(".bak") {
+            continue;
+        }
+        let candidate = entry.path();
+        if !candidate.is_file() || read_backup(&candidate).is_err() {
+            continue;
+        }
+        let modified_seconds = entry
+            .metadata()
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        backups.push(BackupInfo {
+            path: candidate.to_string_lossy().to_string(),
+            modified_seconds,
+        });
+    }
+    backups.sort_by(|left, right| {
+        right
+            .modified_seconds
+            .cmp(&left.modified_seconds)
+            .then(right.path.cmp(&left.path))
+    });
+    backups.truncate(100);
+    Ok(backups)
 }
 
 #[tauri::command]
@@ -231,6 +281,10 @@ mod tests {
         let mut edited = original.clone();
         edited.health = 75;
         let backup = write_sandbox_save(path_text.clone(), edited, preview.hash).unwrap();
+        assert!(list_sandbox_backups(path_text.clone())
+            .unwrap()
+            .iter()
+            .any(|entry| entry.path == backup));
         assert_eq!(
             preview_sandbox_save(path_text.clone()).unwrap().save.health,
             75
@@ -239,6 +293,7 @@ mod tests {
         let edited_hash = preview_sandbox_save(path_text.clone()).unwrap().hash;
         let second_backup =
             restore_sandbox_backup(path_text.clone(), backup.clone(), edited_hash).unwrap();
+        assert_eq!(list_sandbox_backups(path_text.clone()).unwrap().len(), 2);
         assert_eq!(preview_sandbox_save(path_text).unwrap().save.health, 100);
         fs::remove_file(path).unwrap();
         fs::remove_file(backup).unwrap();

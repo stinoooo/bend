@@ -58,9 +58,34 @@
   gap: 9px;
   margin-top: 25px;
 }
-.backup-path {
-  font-family: "JetBrains Mono Variable", monospace;
-  overflow-wrap: anywhere;
+.backup-list {
+  display: grid;
+  gap: 9px;
+}
+.backup-item {
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  border-top: 1px solid var(--border);
+  padding: 12px 0;
+}
+.backup-item > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  flex: 1;
+}
+.backup-item strong {
+  font-size: 12px;
+}
+.backup-item small {
+  color: var(--muted);
+  font:
+    10px "JetBrains Mono Variable",
+    monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 @media (max-width: 680px) {
   .save-fields {

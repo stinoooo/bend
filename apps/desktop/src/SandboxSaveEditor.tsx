@@ -17,6 +17,7 @@ type SandboxSave = {
   turn: number;
 };
 type Preview = { save: SandboxSave; hash: string };
+type Backup = { path: string; modifiedSeconds: number };
 const fields: {
   key: keyof SandboxSave;
   label: string;
@@ -48,7 +49,7 @@ export default function SandboxSaveEditor() {
   const [path, setPath] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
   const [edited, setEdited] = useState<SandboxSave | null>(null);
-  const [lastBackup, setLastBackup] = useState("");
+  const [backups, setBackups] = useState<Backup[]>([]);
   const [busy, setBusy] = useState(false);
 
   async function open(event: React.FormEvent) {
@@ -59,15 +60,19 @@ export default function SandboxSaveEditor() {
     }
     setBusy(true);
     try {
-      const result = await invoke<Preview>("preview_sandbox_save", { path });
+      const [result, history] = await Promise.all([
+        invoke<Preview>("preview_sandbox_save", { path }),
+        invoke<Backup[]>("list_sandbox_backups", { path }),
+      ]);
       setPreview(result);
       setEdited({ ...result.save });
-      setLastBackup("");
+      setBackups(history);
       toast.success("Save opened for preview");
     } catch (error) {
       toast.error(String(error));
       setPreview(null);
       setEdited(null);
+      setBackups([]);
     } finally {
       setBusy(false);
     }
@@ -77,15 +82,16 @@ export default function SandboxSaveEditor() {
     if (!preview || !edited) return;
     setBusy(true);
     try {
-      const backup = await invoke<string>("write_sandbox_save", {
+      await invoke<string>("write_sandbox_save", {
         path,
         save: edited,
         expectedHash: preview.hash,
       });
       const result = await invoke<Preview>("preview_sandbox_save", { path });
+      const history = await invoke<Backup[]>("list_sandbox_backups", { path });
       setPreview(result);
       setEdited({ ...result.save });
-      setLastBackup(backup);
+      setBackups(history);
       toast.success("Save updated; original backed up");
     } catch (error) {
       toast.error(String(error));
@@ -94,12 +100,11 @@ export default function SandboxSaveEditor() {
     }
   }
 
-  async function restore() {
+  async function restore(backupPath: string) {
     if (
       !preview ||
-      !lastBackup ||
       !window.confirm(
-        "Restore the previous save? Bend will back up the current version first.",
+        "Restore this backup? Bend will back up the current version first.",
       )
     )
       return;
@@ -107,13 +112,14 @@ export default function SandboxSaveEditor() {
     try {
       await invoke<string>("restore_sandbox_backup", {
         path,
-        backupPath: lastBackup,
+        backupPath,
         expectedHash: preview.hash,
       });
       const result = await invoke<Preview>("preview_sandbox_save", { path });
+      const history = await invoke<Backup[]>("list_sandbox_backups", { path });
       setPreview(result);
       setEdited({ ...result.save });
-      setLastBackup("");
+      setBackups(history);
       toast.success("Previous save restored");
     } catch (error) {
       toast.error(String(error));
@@ -148,6 +154,7 @@ export default function SandboxSaveEditor() {
               setPath(event.target.value);
               setPreview(null);
               setEdited(null);
+              setBackups([]);
             }}
             placeholder="C:\path\to\game.bendsave"
           />
@@ -197,13 +204,6 @@ export default function SandboxSaveEditor() {
           </div>
           <div className="save-actions">
             <button
-              className="button secondary"
-              disabled={!lastBackup || busy}
-              onClick={restore}
-            >
-              <RotateCcw size={16} /> Restore previous
-            </button>
-            <button
               className="button primary"
               disabled={
                 busy ||
@@ -216,7 +216,34 @@ export default function SandboxSaveEditor() {
               <Save size={16} /> Save changes
             </button>
           </div>
-          {lastBackup && <p className="backup-path">Backup: {lastBackup}</p>}
+        </div>
+      )}
+      {preview && (
+        <div className="settings-panel">
+          <h2>Backup history</h2>
+          {backups.length === 0 ? (
+            <p>No backups for this save yet.</p>
+          ) : (
+            <div className="backup-list">
+              {backups.map((backup) => (
+                <div className="backup-item" key={backup.path}>
+                  <div>
+                    <strong>
+                      {new Date(backup.modifiedSeconds * 1000).toLocaleString()}
+                    </strong>
+                    <small title={backup.path}>{backup.path}</small>
+                  </div>
+                  <button
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={() => restore(backup.path)}
+                  >
+                    <RotateCcw size={15} /> Restore
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
     </>
