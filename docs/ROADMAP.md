@@ -4,7 +4,7 @@
 | --- | --- | --- | --- |
 | v0.1 | Bend Foundation | Desktop shell, identity, local storage, safe boundaries | In progress |
 | v0.2 | Bend Library | Discovery, compatibility, reviewed profiles, verification | On-demand process detection, targeted Steam discovery, and direct executable launch implemented; trainer support planned |
-| v0.3 | Bend Saves | Supported adapters, backups, restore, comparison | Sandbox adapter, named snapshots, backups and restore implemented; broader support planned |
+| v0.3 | Bend Saves | Supported adapters, backups, restore, comparison | Sandbox adapter, named snapshots, backups, export and restore implemented; broader support planned |
 | v0.5 | Bend Lab | Controlled memory investigation and trainer development | Sandbox scans, one verified adjustment, and validated local manifest storage implemented; activation and authoring planned |
 | v1.0 | Public release | Reviewed offline integrations, signed installer, updates, documentation | Planned |
 

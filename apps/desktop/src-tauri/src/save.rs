@@ -242,6 +242,49 @@ pub fn snapshot_sandbox_save(
 }
 
 #[tauri::command]
+pub fn export_sandbox_save(
+    path: String,
+    destination: String,
+    expected_hash: String,
+) -> Result<String, String> {
+    let source = resolve(&path)?;
+    if read(&source)?.hash != expected_hash {
+        return Err("The save changed since it was opened. Reload it before exporting".into());
+    }
+    let destination = PathBuf::from(destination);
+    if destination
+        .extension()
+        .is_none_or(|extension| !extension.eq_ignore_ascii_case("bendsave"))
+    {
+        return Err("Export to a .bendsave file".into());
+    }
+    let parent = destination.parent().ok_or("Choose an export directory")?;
+    let parent = fs::canonicalize(parent).map_err(|_| "Export directory not found")?;
+    if !parent.is_dir() {
+        return Err("Export directory not found".into());
+    }
+    let file_name = destination.file_name().ok_or("Choose an export filename")?;
+    let destination = parent.join(file_name);
+    let bytes = fs::read(&source).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SAVE_BYTES || hash(&bytes) != expected_hash {
+        return Err("The save changed since it was opened. Reload it before exporting".into());
+    }
+    let mut file = File::create_new(&destination).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "An export already exists at that path. Choose a new filename".to_string()
+        } else {
+            format!("Could not create export: {error}")
+        }
+    })?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&destination);
+        return Err(format!("Could not complete export: {error}"));
+    }
+    Ok(destination.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 pub fn write_sandbox_save(
     path: String,
     save: SandboxSave,
@@ -407,5 +450,42 @@ mod tests {
         fs::remove_file(snapshot).unwrap();
         fs::remove_file(automatic).unwrap();
         fs::remove_file(restored).unwrap();
+    }
+
+    #[test]
+    fn export_requires_current_hash_and_preserves_existing_files() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let source = std::env::temp_dir().join(format!("bend-export-{stamp}.bendsave"));
+        let destination = std::env::temp_dir().join(format!("bend-export-{stamp}-copy.bendsave"));
+        let save = SandboxSave {
+            format: "bend-sandbox-save".into(),
+            version: 1,
+            health: 80,
+            stamina: 50,
+            currency: 3,
+            experience: 5,
+            movement_speed: 1.0,
+            resource_consumption: 1.0,
+            inventory: vec![],
+            turn: 1,
+        };
+        fs::write(&source, serde_json::to_vec(&save).unwrap()).unwrap();
+        let source = source.to_string_lossy().to_string();
+        let destination = destination.to_string_lossy().to_string();
+        let original = preview_sandbox_save(source.clone()).unwrap();
+        assert!(export_sandbox_save(source.clone(), destination.clone(), "stale".into()).is_err());
+        assert!(!Path::new(&destination).exists());
+        export_sandbox_save(source.clone(), destination.clone(), original.hash.clone()).unwrap();
+        assert_eq!(fs::read(&source).unwrap(), fs::read(&destination).unwrap());
+        assert!(export_sandbox_save(source.clone(), destination.clone(), original.hash).is_err());
+        assert!(
+            export_sandbox_save(source.clone(), format!("{destination}.txt"), "stale".into())
+                .is_err()
+        );
+        fs::remove_file(source).unwrap();
+        fs::remove_file(destination).unwrap();
     }
 }

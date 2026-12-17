@@ -364,6 +364,7 @@ pub fn run() {
             save::preview_sandbox_save,
             save::list_sandbox_backups,
             save::snapshot_sandbox_save,
+            save::export_sandbox_save,
             save::write_sandbox_save,
             save::restore_sandbox_backup,
             trainer::list_trainers,
