@@ -351,7 +351,23 @@ export default function SandboxLab() {
           </button>
         </div>
       )}
-      <TrainerLibrary />
+      <TrainerLibrary
+        target={
+          process && selectedAddress && scannedValue !== null && !adjustment
+            ? {
+                pid: process.pid,
+                startTime: process.startTime,
+                address: selectedAddress,
+                value: scannedValue,
+              }
+            : null
+        }
+        onApplied={(applied) => {
+          setAdjustment(applied);
+          setResult(null);
+          setSelectedAddress("");
+        }}
+      />
     </>
   );
 }

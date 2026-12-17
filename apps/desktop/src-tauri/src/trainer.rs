@@ -1,5 +1,5 @@
 //! Validated local trainer manifests. Import never executes a trainer or script.
-use crate::{lock, Store};
+use crate::{lab, lock, Store};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -204,6 +204,49 @@ pub fn export_trainer(
     export_trainer_to_path(&db, id, destination)
 }
 
+fn sandbox_adjustment(db: &Connection, id: i64, adjustment_id: &str) -> Result<(i32, i32), String> {
+    let json: String = db
+        .query_row(
+            "SELECT manifest_json FROM trainer_manifests WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Trainer not found".to_string())?;
+    let manifest: TrainerManifest =
+        serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    validate(&manifest)?;
+    if manifest.game_id != "bend-sandbox-game"
+        || !manifest
+            .supported_executable
+            .eq_ignore_ascii_case("bend-sandbox-game.exe")
+    {
+        return Err("This definition is not for Bend Sandbox Game".into());
+    }
+    let adjustment = manifest
+        .adjustments
+        .iter()
+        .find(|item| item.id == adjustment_id)
+        .ok_or("Adjustment not found in trainer")?;
+    Ok((adjustment.expected, adjustment.replacement))
+}
+
+#[tauri::command]
+pub fn apply_sandbox_trainer_adjustment(
+    store: State<'_, Store>,
+    state: State<'_, lab::AdjustmentState>,
+    id: i64,
+    adjustment_id: String,
+    pid: u32,
+    start_time: u64,
+    address: String,
+) -> Result<lab::AppliedAdjustment, String> {
+    let (expected, replacement) = {
+        let db = lock(&store)?;
+        sandbox_adjustment(&db, id, &adjustment_id)?
+    };
+    lab::apply_sandbox_value(state, pid, start_time, address, expected, replacement)
+}
+
 fn export_trainer_to_path(db: &Connection, id: i64, destination: String) -> Result<String, String> {
     let json: String = db
         .query_row(
@@ -327,5 +370,22 @@ mod tests {
         assert_eq!(read_manifest(&path_text).unwrap().0.name, trainer.name);
         assert!(export_trainer_to_path(&db, id, path_text).is_err());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn only_sandbox_definitions_can_resolve_manual_adjustments() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::database(&db).unwrap();
+        let trainer = example();
+        let id = insert_manifest(&db, &trainer, "sandbox-test", "personal").unwrap();
+        assert_eq!(
+            sandbox_adjustment(&db, id, "lab-probe").unwrap(),
+            (439041101, 439041102)
+        );
+        assert!(sandbox_adjustment(&db, id, "missing").is_err());
+        let mut other = trainer;
+        other.game_id = "other-game".into();
+        let other_id = insert_manifest(&db, &other, "other-test", "personal").unwrap();
+        assert!(sandbox_adjustment(&db, other_id, "lab-probe").is_err());
     }
 }

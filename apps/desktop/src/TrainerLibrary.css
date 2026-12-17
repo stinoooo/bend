@@ -90,6 +90,14 @@
   font-size: 11px;
   color: var(--ivory);
 }
+.trainer-definition {
+  border-top: 1px solid var(--border);
+  margin-top: 8px;
+  padding-top: 8px;
+}
+.trainer-definition .button {
+  margin-bottom: 6px;
+}
 @media (max-width: 650px) {
   .trainer-heading,
   .trainer-import {
