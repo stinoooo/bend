@@ -46,6 +46,7 @@ export default function LibraryLab() {
   const [processes, setProcesses] = useState<LibraryProcess[]>([]);
   const [selected, setSelected] = useState("");
   const [value, setValue] = useState("");
+  const [scanType, setScanType] = useState<"i32" | "f32">("i32");
   const [acknowledged, setAcknowledged] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [scannedValue, setScannedValue] = useState<number | null>(null);
@@ -112,20 +113,34 @@ export default function LibraryLab() {
   async function scan(refine: boolean) {
     if (!process || !acknowledged) return;
     const number = Number(value);
-    if (
-      !value.trim() ||
-      !Number.isInteger(number) ||
-      number < -2147483648 ||
-      number > 2147483647
-    ) {
-      toast.error("Enter a signed 32-bit integer");
+    const valid =
+      !!value.trim() &&
+      Number.isFinite(number) &&
+      (scanType === "i32"
+        ? Number.isInteger(number) &&
+          number >= -2147483648 &&
+          number <= 2147483647
+        : Math.abs(number) <= 3.4028234663852886e38 &&
+          (number === 0 || Math.fround(number) !== 0));
+    if (!valid) {
+      toast.error(
+        scanType === "i32"
+          ? "Enter a signed 32-bit integer"
+          : "Enter a finite 32-bit floating-point value",
+      );
       return;
     }
     setBusy(true);
     setScanning(!refine);
     try {
       const next = await invoke<ScanResult>(
-        refine ? "refine_library_exact" : "scan_library_exact",
+        scanType === "i32"
+          ? refine
+            ? "refine_library_exact"
+            : "scan_library_exact"
+          : refine
+            ? "refine_library_float"
+            : "scan_library_float",
         {
           gameId: process.gameId,
           pid: process.pid,
@@ -135,7 +150,7 @@ export default function LibraryLab() {
         },
       );
       setResult(next);
-      setScannedValue(number);
+      setScannedValue(scanType === "i32" ? number : null);
       if (!refine || !next.addresses.includes(selectedAddress)) {
         setSelectedAddress("");
       }
@@ -318,12 +333,28 @@ export default function LibraryLab() {
       </label>
       <div className="lab-controls">
         <label>
-          Exact 32-bit integer
+          Value type
+          <select
+            value={scanType}
+            disabled={busy}
+            onChange={(event) => {
+              setScanType(event.target.value as "i32" | "f32");
+              setResult(null);
+              setSelectedAddress("");
+              setScannedValue(null);
+            }}
+          >
+            <option value="i32">Signed 32-bit integer</option>
+            <option value="f32">32-bit float · inspection only</option>
+          </select>
+        </label>
+        <label>
+          {scanType === "i32" ? "Exact 32-bit integer" : "Exact 32-bit float"}
           <input
             type="number"
-            step="1"
-            min="-2147483648"
-            max="2147483647"
+            step={scanType === "i32" ? "1" : "any"}
+            min={scanType === "i32" ? "-2147483648" : undefined}
+            max={scanType === "i32" ? "2147483647" : undefined}
             value={value}
             disabled={busy}
             onChange={(event) => setValue(event.target.value)}
@@ -360,6 +391,8 @@ export default function LibraryLab() {
             {result.limited &&
               " The resource limit was reached; more matches may exist."}{" "}
             Addresses are temporary and can change after a restart or load.
+            {scanType === "f32" &&
+              " Floating-point results are read-only; exact IEEE 754 values may differ from rounded game displays."}
           </p>
           <div className="lab-results">
             {result.addresses.slice(0, 100).map((address) => (

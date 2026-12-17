@@ -15,7 +15,7 @@ Bend's everyday workspace remains simple. Bend Lab contains technical investigat
 - Desktop shell and navigation: implemented.
 - Local SQLite storage for games, profiles, and preferences: implemented.
 - Original campaign and fictional-world artwork: implemented.
-- Native process and memory engine: sandbox and registered-library process identification, bounded 32-bit exact scans, and one verified manual adjustment per workspace implemented; reviewed game-specific integrations pending.
+- Native process and memory engine: sandbox and registered-library process identification, bounded exact 32-bit integer scans, read-only exact 32-bit float scans for registered library games, and one verified manual integer adjustment per workspace implemented; reviewed game-specific integrations pending.
 - Targeted Steam discovery: implemented for three requested games; compatibility unverified.
 - Executable SHA-256 inspection: implemented on demand for registered games; observed builds documented, trainer behavior unverified.
 - Controlled sandbox target: command-line game, native scan, and one direct adjustment path implemented.

@@ -24,6 +24,8 @@ Defilade's local save path and format have not been verified. Bend does not offe
 
 ## Verification needed for each trainer
 
+Bend Lab can inspect exact 32-bit integer and floating-point values in a registered running game. Float results are read-only and use exact IEEE 754 representation; rounded in-game displays may not correspond to the same bytes. This expands investigation coverage but does not validate any trainer for these games.
+
 1. Reproduce a clearly identified single-player game state using a disposable save or test profile.
 2. Record the exact executable fingerprint and in-game version before scanning.
 3. Identify the semantic gameplay value and rule out display-only and transient matches through several state changes.
