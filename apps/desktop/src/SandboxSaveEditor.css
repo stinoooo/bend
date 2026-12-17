@@ -4,6 +4,7 @@
   margin-top: 18px;
 }
 .save-open input,
+.save-open select,
 .save-fields input {
   min-width: 0;
   background: #101820;
@@ -16,6 +17,32 @@
 .save-open input {
   flex: 1;
   font-family: "JetBrains Mono Variable", monospace;
+}
+.vault-save {
+  text-align: left;
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  background: #101820;
+  color: var(--ivory);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 12px;
+  cursor: pointer;
+}
+.vault-save[aria-pressed="true"] {
+  border-color: var(--green);
+}
+.vault-save small,
+.vault-heading code {
+  color: var(--muted);
+  font-size: 11px;
+}
+.vault-heading {
+  margin-top: 20px;
+}
+.vault-heading code {
+  overflow-wrap: anywhere;
 }
 .save-header {
   display: flex;

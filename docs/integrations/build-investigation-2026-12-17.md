@@ -14,6 +14,14 @@ During this investigation, Defilade's local Steam manifest advanced from build `
 
 Norland was launched and an existing save was loaded to inspect the UI. No Bend memory adjustment was applied. No stable value address, pointer path, pattern, or per-build trainer has been verified for any of the three games. Existing user saves must be preserved while testing.
 
+## Local save vault
+
+Bend discovers Blood of Rome `.sav` files in `%LOCALAPPDATA%\BloodofRome\Saved\SaveGames` and Norland `.norland` files in `%LOCALAPPDATA%\Strategy\saves`. The observed Blood files begin with the Unreal `GVAS` signature. The observed Norland files begin with a null-terminated numeric version string. Bend validates these headers and limits reads to 128 MB per file.
+
+For these two games, the Save editor can create named byte-for-byte snapshots under Bend's local application data and restore a selected snapshot after checking the current save hash. It creates an automatic snapshot of the current file before restore and refuses restore while the associated game process is running. These binary formats are not yet decoded for structured editing. Cloud synchronization may propagate or overwrite a restored save.
+
+Defilade's local save path and format have not been verified. Bend does not offer a save adapter for it yet.
+
 ## Verification needed for each trainer
 
 1. Reproduce a clearly identified single-player game state using a disposable save or test profile.

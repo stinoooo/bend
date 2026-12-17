@@ -11,6 +11,7 @@ use std::{
 use sysinfo::System;
 use tauri::{Manager, State};
 
+mod game_saves;
 mod lab;
 mod save;
 mod steam;
@@ -398,6 +399,10 @@ pub fn run() {
             save::export_sandbox_save,
             save::write_sandbox_save,
             save::restore_sandbox_backup,
+            game_saves::list_game_saves,
+            game_saves::list_game_snapshots,
+            game_saves::snapshot_game_save,
+            game_saves::restore_game_snapshot,
             trainer::list_trainers,
             trainer::import_trainer,
             trainer::create_personal_trainer,
