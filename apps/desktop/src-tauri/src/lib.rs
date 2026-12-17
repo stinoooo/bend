@@ -282,6 +282,7 @@ pub fn run() {
             let connection = Connection::open(directory.join("bend.sqlite3"))?;
             database(&connection).map_err(std::io::Error::other)?;
             app.manage(Store(Mutex::new(connection)));
+            app.manage(lab::ScanControl::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -289,6 +290,7 @@ pub fn run() {
             list_running_games,
             lab::list_sandbox_processes,
             lab::scan_sandbox_exact,
+            lab::cancel_sandbox_scan,
             lab::refine_sandbox_exact,
             steam::discover_steam_candidates,
             add_game,

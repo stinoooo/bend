@@ -3,9 +3,14 @@ use serde::Serialize;
 use std::{
     ffi::c_void,
     mem::size_of,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use sysinfo::{Pid, System};
+use tauri::State;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::{
@@ -38,7 +43,11 @@ pub struct ScanResult {
     addresses: Vec<String>,
     bytes_scanned: usize,
     limited: bool,
+    cancelled: bool,
 }
+
+#[derive(Default)]
+pub struct ScanControl(Mutex<Option<Arc<AtomicBool>>>);
 
 fn sandbox_process(pid: u32, start_time: u64) -> Result<SandboxProcess, String> {
     let system = System::new_all().map_err(|error| error.to_string())?;
@@ -127,7 +136,7 @@ fn matching_addresses(base: usize, bytes: &[u8], value: i32, out: &mut Vec<Strin
     }
 }
 
-fn scan(pid: u32, start_time: u64, value: i32) -> Result<ScanResult, String> {
+fn scan(pid: u32, start_time: u64, value: i32, cancel: &AtomicBool) -> Result<ScanResult, String> {
     let identity = sandbox_process(pid, start_time)?;
     let handle = ProcessHandle::open(pid)?;
     let started = Instant::now();
@@ -137,6 +146,9 @@ fn scan(pid: u32, start_time: u64, value: i32) -> Result<ScanResult, String> {
     let mut regions = 0;
     let mut limited = false;
     while regions < MAX_REGIONS {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         if bytes_scanned >= MAX_SCAN_BYTES
             || addresses.len() >= MAX_RESULTS
             || started.elapsed() > MAX_DURATION
@@ -176,6 +188,7 @@ fn scan(pid: u32, start_time: u64, value: i32) -> Result<ScanResult, String> {
             && bytes_scanned < MAX_SCAN_BYTES
             && addresses.len() < MAX_RESULTS
             && started.elapsed() <= MAX_DURATION
+            && !cancel.load(Ordering::Relaxed)
         {
             let count = CHUNK_BYTES
                 .min(info.RegionSize - offset)
@@ -197,18 +210,51 @@ fn scan(pid: u32, start_time: u64, value: i32) -> Result<ScanResult, String> {
         addresses,
         bytes_scanned,
         limited: limited || regions >= MAX_REGIONS,
+        cancelled: cancel.load(Ordering::Relaxed),
     })
 }
 
 #[tauri::command]
 pub async fn scan_sandbox_exact(
+    control: State<'_, ScanControl>,
     pid: u32,
     start_time: u64,
     value: i32,
 ) -> Result<ScanResult, String> {
-    tauri::async_runtime::spawn_blocking(move || scan(pid, start_time, value))
-        .await
-        .map_err(|e| e.to_string())?
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let outcome =
+        tauri::async_runtime::spawn_blocking(move || scan(pid, start_time, value, &cancel))
+            .await
+            .map_err(|e| e.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    outcome?
+}
+
+#[tauri::command]
+pub fn cancel_sandbox_scan(control: State<'_, ScanControl>) -> Result<bool, String> {
+    let active = control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")?;
+    if let Some(cancel) = active.as_ref() {
+        cancel.store(true, Ordering::Relaxed);
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 #[tauri::command]
@@ -243,6 +289,7 @@ pub fn refine_sandbox_exact(
         bytes_scanned,
         addresses: result,
         limited: false,
+        cancelled: false,
     })
 }
 
@@ -277,12 +324,17 @@ mod tests {
             .into_iter()
             .find(|process| process.pid == pid)
             .expect("sandbox process must be running");
-        let result = scan(pid, target.start_time, 100).unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = scan(pid, target.start_time, 100, &cancel).unwrap();
         assert!(
             !result.addresses.is_empty(),
             "expected a visible sandbox value"
         );
         let refined = refine_sandbox_exact(pid, target.start_time, 100, result.addresses).unwrap();
         assert!(!refined.addresses.is_empty());
+        cancel.store(true, Ordering::Relaxed);
+        let stopped = scan(pid, target.start_time, 100, &cancel).unwrap();
+        assert!(stopped.cancelled);
+        assert_eq!(stopped.bytes_scanned, 0);
     }
 }

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { FlaskConical, RefreshCw, Search } from "lucide-react";
+import { FlaskConical, RefreshCw, Search, Square } from "lucide-react";
 import { toast } from "sonner";
 import "./SandboxLab.css";
 
@@ -9,6 +9,7 @@ type ScanResult = {
   addresses: string[];
   bytesScanned: number;
   limited: boolean;
+  cancelled: boolean;
 };
 
 export default function SandboxLab() {
@@ -17,6 +18,7 @@ export default function SandboxLab() {
   const [value, setValue] = useState("100");
   const [result, setResult] = useState<ScanResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const process = processes.find(
     (item) => `${item.pid}:${item.startTime}` === selected,
   );
@@ -43,6 +45,14 @@ export default function SandboxLab() {
     }
   }
 
+  async function cancel() {
+    try {
+      await invoke<boolean>("cancel_sandbox_scan");
+    } catch (error) {
+      toast.error(String(error));
+    }
+  }
+
   useEffect(() => {
     if (!isTauri()) return;
     void invoke<Process[]>("list_sandbox_processes")
@@ -62,6 +72,7 @@ export default function SandboxLab() {
       return;
     }
     setBusy(true);
+    setScanning(!refine);
     try {
       const next = await invoke<ScanResult>(
         refine ? "refine_sandbox_exact" : "scan_sandbox_exact",
@@ -78,6 +89,7 @@ export default function SandboxLab() {
       setResult(null);
     } finally {
       setBusy(false);
+      setScanning(false);
     }
   }
 
@@ -160,6 +172,11 @@ export default function SandboxLab() {
           >
             Refine results
           </button>
+          {scanning && (
+            <button className="button secondary" onClick={cancel}>
+              <Square size={15} /> Stop scan
+            </button>
+          )}
         </div>
       </div>
       {result && (
@@ -167,6 +184,7 @@ export default function SandboxLab() {
           <h2>{result.addresses.length} matching addresses</h2>
           <p>
             {result.bytesScanned.toLocaleString()} bytes read.
+            {result.cancelled && " Scan stopped by user."}
             {result.limited &&
               " The scan reached its resource limit; more matches may exist."}{" "}
             Addresses can change when the game restarts or loads a save.
