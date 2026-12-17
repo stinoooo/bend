@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { RotateCcw, Save, ShieldCheck } from "lucide-react";
+import { BookmarkPlus, RotateCcw, Save, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import "./SandboxSaveEditor.css";
 
@@ -17,7 +17,7 @@ type SandboxSave = {
   turn: number;
 };
 type Preview = { save: SandboxSave; hash: string };
-type Backup = { path: string; modifiedSeconds: number };
+type Backup = { path: string; modifiedSeconds: number; label: string | null };
 const fields: {
   key: keyof SandboxSave;
   label: string;
@@ -50,6 +50,7 @@ export default function SandboxSaveEditor() {
   const [preview, setPreview] = useState<Preview | null>(null);
   const [edited, setEdited] = useState<SandboxSave | null>(null);
   const [backups, setBackups] = useState<Backup[]>([]);
+  const [snapshotName, setSnapshotName] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function open(event: React.FormEvent) {
@@ -121,6 +122,25 @@ export default function SandboxSaveEditor() {
       setEdited({ ...result.save });
       setBackups(history);
       toast.success("Previous save restored");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function snapshot() {
+    if (!preview || !snapshotName.trim()) return;
+    setBusy(true);
+    try {
+      await invoke<string>("snapshot_sandbox_save", {
+        path,
+        label: snapshotName,
+        expectedHash: preview.hash,
+      });
+      setBackups(await invoke<Backup[]>("list_sandbox_backups", { path }));
+      setSnapshotName("");
+      toast.success("Snapshot saved without changing the game save");
     } catch (error) {
       toast.error(String(error));
     } finally {
@@ -221,6 +241,22 @@ export default function SandboxSaveEditor() {
       {preview && (
         <div className="settings-panel">
           <h2>Backup history</h2>
+          <div className="save-open">
+            <input
+              aria-label="Snapshot name"
+              value={snapshotName}
+              maxLength={40}
+              placeholder="Snapshot name"
+              onChange={(event) => setSnapshotName(event.target.value)}
+            />
+            <button
+              className="button secondary"
+              disabled={busy || !snapshotName.trim()}
+              onClick={snapshot}
+            >
+              <BookmarkPlus size={16} /> Create snapshot
+            </button>
+          </div>
           {backups.length === 0 ? (
             <p>No backups for this save yet.</p>
           ) : (
@@ -229,6 +265,7 @@ export default function SandboxSaveEditor() {
                 <div className="backup-item" key={backup.path}>
                   <div>
                     <strong>
+                      {backup.label ? `${backup.label} · ` : "Automatic · "}
                       {new Date(backup.modifiedSeconds * 1000).toLocaleString()}
                     </strong>
                     <small title={backup.path}>{backup.path}</small>
