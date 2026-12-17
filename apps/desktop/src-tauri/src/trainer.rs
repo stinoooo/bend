@@ -3,7 +3,12 @@ use crate::{lock, Store};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::HashSet, fs};
+use std::{
+    collections::HashSet,
+    fs::{self, File},
+    io::Write,
+    path::PathBuf,
+};
 use tauri::State;
 
 const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
@@ -46,7 +51,7 @@ pub struct TrainerEntry {
     manifest: TrainerManifest,
     sha256: String,
     imported_at: i64,
-    trust: &'static str,
+    trust: String,
 }
 
 fn bounded(text: &str, max: usize) -> bool {
@@ -120,18 +125,34 @@ fn read_manifest(path: &str) -> Result<(TrainerManifest, String), String> {
 pub fn import_trainer(store: State<'_, Store>, path: String) -> Result<i64, String> {
     let (manifest, sha256) = read_manifest(&path)?;
     let db = lock(&store)?;
-    insert_manifest(&db, &manifest, &sha256)
+    insert_manifest(&db, &manifest, &sha256, "unverified_import")
+}
+
+#[tauri::command]
+pub fn create_personal_trainer(
+    store: State<'_, Store>,
+    manifest: TrainerManifest,
+) -> Result<i64, String> {
+    validate(&manifest)?;
+    let bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let db = lock(&store)?;
+    insert_manifest(&db, &manifest, &sha256, "personal")
 }
 
 fn insert_manifest(
     db: &Connection,
     manifest: &TrainerManifest,
     sha256: &str,
+    origin: &str,
 ) -> Result<i64, String> {
     let json = serde_json::to_string(manifest).map_err(|e| e.to_string())?;
-    db.execute("INSERT INTO trainer_manifests(name, game_id, manifest_json, sha256) VALUES (?1, ?2, ?3, ?4)",
-        params![manifest.name, manifest.game_id, json, sha256])
-        .map_err(|e| if e.to_string().contains("UNIQUE") { "That trainer file is already imported".into() } else { e.to_string() })?;
+    db.execute("INSERT INTO trainer_manifests(name, game_id, manifest_json, sha256, origin) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![manifest.name, manifest.game_id, json, sha256, origin])
+        .map_err(|e| if e.to_string().contains("UNIQUE") { "That trainer definition is already stored".into() } else { e.to_string() })?;
     Ok(db.last_insert_rowid())
 }
 
@@ -143,13 +164,13 @@ pub fn install_example_trainer(store: State<'_, Store>) -> Result<i64, String> {
     let digest = Sha256::digest(bytes);
     let sha256: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     let db = lock(&store)?;
-    insert_manifest(&db, &manifest, &sha256)
+    insert_manifest(&db, &manifest, &sha256, "unverified_import")
 }
 
 #[tauri::command]
 pub fn list_trainers(store: State<'_, Store>) -> Result<Vec<TrainerEntry>, String> {
     let db = lock(&store)?;
-    let mut statement = db.prepare("SELECT id, manifest_json, sha256, imported_at FROM trainer_manifests ORDER BY imported_at DESC, id DESC").map_err(|e| e.to_string())?;
+    let mut statement = db.prepare("SELECT id, manifest_json, sha256, imported_at, origin FROM trainer_manifests ORDER BY imported_at DESC, id DESC").map_err(|e| e.to_string())?;
     let rows = statement
         .query_map([], |row| {
             let json: String = row.get(1)?;
@@ -165,12 +186,62 @@ pub fn list_trainers(store: State<'_, Store>) -> Result<Vec<TrainerEntry>, Strin
                 manifest,
                 sha256: row.get(2)?,
                 imported_at: row.get(3)?,
-                trust: "unverified_import",
+                trust: row.get(4)?,
             })
         })
         .map_err(|e| e.to_string())?;
     rows.collect::<Result<Vec<_>, _>>()
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn export_trainer(
+    store: State<'_, Store>,
+    id: i64,
+    destination: String,
+) -> Result<String, String> {
+    let db = lock(&store)?;
+    export_trainer_to_path(&db, id, destination)
+}
+
+fn export_trainer_to_path(db: &Connection, id: i64, destination: String) -> Result<String, String> {
+    let json: String = db
+        .query_row(
+            "SELECT manifest_json FROM trainer_manifests WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Trainer not found".to_string())?;
+    let manifest: TrainerManifest =
+        serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    validate(&manifest)?;
+    let destination = PathBuf::from(destination);
+    if destination
+        .extension()
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("bendtrainer"))
+    {
+        return Err("Export to a .bendtrainer file".into());
+    }
+    let parent = fs::canonicalize(destination.parent().ok_or("Choose an export directory")?)
+        .map_err(|_| "Export directory not found")?;
+    if !parent.is_dir() {
+        return Err("Export directory not found".into());
+    }
+    let destination = parent.join(destination.file_name().ok_or("Choose an export filename")?);
+    let bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
+    let mut file = File::create_new(&destination).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "An export already exists at that path. Choose a new filename".to_string()
+        } else {
+            format!("Could not create export: {error}")
+        }
+    })?;
+    if let Err(error) = file.write_all(&bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&destination);
+        return Err(format!("Could not complete export: {error}"));
+    }
+    Ok(destination.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -230,14 +301,31 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         crate::database(&db).unwrap();
         let trainer = example();
-        let id = insert_manifest(&db, &trainer, "example-hash").unwrap();
+        let id = insert_manifest(&db, &trainer, "example-hash", "personal").unwrap();
         assert!(id > 0);
-        assert!(insert_manifest(&db, &trainer, "example-hash").is_err());
+        assert!(insert_manifest(&db, &trainer, "example-hash", "personal").is_err());
         let count: i64 = db
             .query_row("SELECT count(*) FROM trainer_manifests", [], |row| {
                 row.get(0)
             })
             .unwrap();
         assert_eq!(count, 1);
+        let origin: String = db
+            .query_row(
+                "SELECT origin FROM trainer_manifests WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(origin, "personal");
+        let path = std::env::temp_dir().join(format!(
+            "bend-trainer-export-{}-{id}.bendtrainer",
+            std::process::id()
+        ));
+        let path_text = path.to_string_lossy().to_string();
+        export_trainer_to_path(&db, id, path_text.clone()).unwrap();
+        assert_eq!(read_manifest(&path_text).unwrap().0.name, trainer.name);
+        assert!(export_trainer_to_path(&db, id, path_text).is_err());
+        fs::remove_file(path).unwrap();
     }
 }
