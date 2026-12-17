@@ -389,7 +389,7 @@ export default function LibraryLab() {
             {result.bytesScanned.toLocaleString()} bytes read.
             {result.cancelled && " Scan stopped by user."}
             {result.limited &&
-              " The resource limit was reached; more matches may exist."}{" "}
+              " The 512 MiB, 1,000 match, or twelve second limit was reached; more matches may exist."}{" "}
             Addresses are temporary and can change after a restart or load.
             {scanType === "f32" &&
               " Floating-point results are read-only; exact IEEE 754 values may differ from rounded game displays."}
