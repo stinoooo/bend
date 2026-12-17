@@ -10,7 +10,7 @@ Memory scanning, process attachment, trainer activation, save editing for commer
 
 ## Sandbox game and saves
 
-The original command-line sandbox in `apps/sandbox-game` supports travel, gathering, rest, and save/load. Run it with `cargo run` from that folder; type `help` for commands. Its `.bendsave` files use a version 1 JSON format. In the Bend desktop Save editor, enter the full path to a `.bendsave` file to preview it, edit bounded numeric fields, and save. Bend creates a same-folder backup before replacement and lists valid backups for later restoration. Close the sandbox before editing its save.
+The original command-line sandbox in `apps/sandbox-game` supports travel, gathering, rest, and save/load. Run it with `cargo run` from that folder; type `help` for commands. Its `.bendsave` files use a version 1 JSON format. In the Bend desktop Save editor, enter the full path to a `.bendsave` file to preview it, edit bounded numeric fields, and save. Bend creates a same-folder backup before replacement and lists valid backups for later restoration. You can also create a named snapshot without changing the current save. Snapshot names use letters, numbers, spaces, hyphens, and underscores; spaces appear as hyphens in backup history. Close the sandbox before editing its save.
 
 ## Run locally
 

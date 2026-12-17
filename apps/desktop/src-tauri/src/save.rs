@@ -36,6 +36,7 @@ pub struct SavePreview {
 pub struct BackupInfo {
     path: String,
     modified_seconds: u64,
+    label: Option<String>,
 }
 
 fn validate(save: &SandboxSave) -> Result<(), String> {
@@ -109,6 +110,33 @@ fn backup_path(path: &Path) -> Result<PathBuf, String> {
     Ok(path.with_file_name(format!("{name}.{stamp}.bak")))
 }
 
+fn snapshot_path(path: &Path, label: &str) -> Result<PathBuf, String> {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_nanos();
+    let name = path
+        .file_name()
+        .ok_or("Invalid save filename")?
+        .to_string_lossy();
+    Ok(path.with_file_name(format!("{name}.{stamp}.{label}.bak")))
+}
+
+fn valid_snapshot_label(label: &str) -> Result<String, String> {
+    let label = label.trim();
+    if label.is_empty()
+        || label.len() > 40
+        || !label
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == ' ' || c == '-' || c == '_')
+    {
+        return Err(
+            "Snapshot name must be 1–40 letters, numbers, spaces, hyphens or underscores".into(),
+        );
+    }
+    Ok(label.replace(' ', "-"))
+}
+
 fn replace_with_backup(path: &Path, contents: &[u8]) -> Result<String, String> {
     let backup = backup_path(path)?;
     let mut backup_file = OpenOptions::new()
@@ -169,6 +197,11 @@ pub fn list_sandbox_backups(path: String) -> Result<Vec<BackupInfo>, String> {
         backups.push(BackupInfo {
             path: candidate.to_string_lossy().to_string(),
             modified_seconds,
+            label: name
+                .strip_prefix(&prefix)
+                .and_then(|value| value.strip_suffix(".bak"))
+                .and_then(|value| value.split_once('.'))
+                .map(|(_, label)| label.to_string()),
         });
     }
     backups.sort_by(|left, right| {
@@ -179,6 +212,33 @@ pub fn list_sandbox_backups(path: String) -> Result<Vec<BackupInfo>, String> {
     });
     backups.truncate(100);
     Ok(backups)
+}
+
+#[tauri::command]
+pub fn snapshot_sandbox_save(
+    path: String,
+    label: String,
+    expected_hash: String,
+) -> Result<String, String> {
+    let label = valid_snapshot_label(&label)?;
+    let path = resolve(&path)?;
+    let preview = read(&path)?;
+    if preview.hash != expected_hash {
+        return Err(
+            "The save changed since it was opened. Reload it before making a snapshot".into(),
+        );
+    }
+    let bytes = fs::read(&path).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_SAVE_BYTES || hash(&bytes) != expected_hash {
+        return Err(
+            "The save changed since it was opened. Reload it before making a snapshot".into(),
+        );
+    }
+    let snapshot = snapshot_path(&path, &label)?;
+    let mut file = File::create_new(&snapshot).map_err(|e| e.to_string())?;
+    file.write_all(&bytes).map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
+    Ok(snapshot.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -298,5 +358,54 @@ mod tests {
         fs::remove_file(path).unwrap();
         fs::remove_file(backup).unwrap();
         fs::remove_file(second_backup).unwrap();
+    }
+
+    #[test]
+    fn named_snapshot_preserves_current_save_and_can_be_restored() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("bend-snapshot-test-{stamp}.bendsave"));
+        let mut save = SandboxSave {
+            format: "bend-sandbox-save".into(),
+            version: 1,
+            health: 80,
+            stamina: 50,
+            currency: 3,
+            experience: 5,
+            movement_speed: 1.0,
+            resource_consumption: 1.0,
+            inventory: vec![],
+            turn: 1,
+        };
+        fs::write(&path, serde_json::to_vec(&save).unwrap()).unwrap();
+        let path_text = path.to_string_lossy().to_string();
+        let before = preview_sandbox_save(path_text.clone()).unwrap();
+        let snapshot = snapshot_sandbox_save(
+            path_text.clone(),
+            "Before travel".into(),
+            before.hash.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            preview_sandbox_save(path_text.clone()).unwrap().hash,
+            before.hash
+        );
+        let history = list_sandbox_backups(path_text.clone()).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].label.as_deref(), Some("Before-travel"));
+        assert!(valid_snapshot_label("../outside").is_err());
+
+        save.health = 20;
+        let automatic = write_sandbox_save(path_text.clone(), save, before.hash).unwrap();
+        let current = preview_sandbox_save(path_text.clone()).unwrap();
+        let restored =
+            restore_sandbox_backup(path_text.clone(), snapshot.clone(), current.hash).unwrap();
+        assert_eq!(preview_sandbox_save(path_text).unwrap().save.health, 80);
+        fs::remove_file(path).unwrap();
+        fs::remove_file(snapshot).unwrap();
+        fs::remove_file(automatic).unwrap();
+        fs::remove_file(restored).unwrap();
     }
 }
