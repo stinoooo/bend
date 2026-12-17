@@ -6,3 +6,4 @@
 - Validate frontend input again in Rust. Never execute imported scripts or attach to a process simply because a UI item was selected.
 - Preserve source files, lockfiles, shared instructions, documentation, and required attribution. Keep private agent data and credentials out of Git.
 - Use focused Conventional Commits and describe actual tests in pull requests.
+- Assign every Bend pull request to `stinoooo` and add relevant existing labels. Remove completed feature branches after merge.
