@@ -44,3 +44,19 @@
   border-color: var(--green);
   background: #263b27;
 }
+.lab-acknowledgement {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--ivory);
+  font-size: 12px;
+}
+.lab-acknowledgement input {
+  accent-color: var(--green);
+}
+.lab-process-path {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}

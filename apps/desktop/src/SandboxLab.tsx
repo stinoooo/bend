@@ -10,6 +10,7 @@ import {
 import { toast } from "sonner";
 import "./SandboxLab.css";
 import TrainerLibrary from "./TrainerLibrary";
+import LibraryLab from "./LibraryLab";
 
 type Process = { pid: number; startTime: number; executablePath: string };
 type ScanResult = {
@@ -351,6 +352,7 @@ export default function SandboxLab() {
           </button>
         </div>
       )}
+      <LibraryLab />
       <TrainerLibrary
         target={
           process && selectedAddress && scannedValue !== null && !adjustment
