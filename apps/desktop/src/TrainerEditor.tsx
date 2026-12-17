@@ -35,6 +35,7 @@ export default function TrainerEditor({
   const [author, setAuthor] = useState("");
   const [version, setVersion] = useState("1.0.0");
   const [executable, setExecutable] = useState("");
+  const [supportedSha256, setSupportedSha256] = useState("");
   const [adjustments, setAdjustments] = useState<AdjustmentDraft[]>([
     emptyAdjustment(),
   ]);
@@ -86,6 +87,9 @@ export default function TrainerEditor({
           author,
           version,
           supportedExecutable: executable,
+          ...(supportedSha256.trim()
+            ? { supportedSha256: supportedSha256.trim().toLowerCase() }
+            : {}),
           adjustments: numeric,
         },
       });
@@ -104,8 +108,8 @@ export default function TrainerEditor({
       <h2>Create a personal trainer definition</h2>
       <p>
         Record expected and replacement values for your own single-player
-        project. Definitions remain inactive; address resolution and game
-        compatibility are not part of this manifest version.
+        project. A library-game definition needs the exact executable SHA-256
+        shown by Library inspection. Address selection remains manual.
       </p>
       <form onSubmit={create}>
         <div className="trainer-editor-grid">
@@ -156,6 +160,16 @@ export default function TrainerEditor({
               value={executable}
               onChange={(event) => setExecutable(event.target.value)}
               placeholder="game.exe"
+            />
+          </label>
+          <label>
+            Executable SHA-256 for library games
+            <input
+              pattern="[a-fA-F0-9]{64}"
+              maxLength={64}
+              value={supportedSha256}
+              onChange={(event) => setSupportedSha256(event.target.value)}
+              placeholder="Optional for the sandbox"
             />
           </label>
         </div>

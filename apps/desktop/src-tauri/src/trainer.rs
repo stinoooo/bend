@@ -1,5 +1,5 @@
 //! Validated local trainer manifests. Import never executes a trainer or script.
-use crate::{lab, lock, Store};
+use crate::{lab, lock, steam, Store};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -22,6 +22,8 @@ pub struct TrainerManifest {
     author: String,
     version: String,
     supported_executable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    supported_sha256: Option<String>,
     adjustments: Vec<Adjustment>,
 }
 
@@ -77,6 +79,13 @@ fn validate(manifest: &TrainerManifest) -> Result<(), String> {
     }
     if manifest.adjustments.is_empty() || manifest.adjustments.len() > 64 {
         return Err("A trainer needs 1–64 adjustments".into());
+    }
+    if manifest
+        .supported_sha256
+        .as_ref()
+        .is_some_and(|hash| hash.len() != 64 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Err("Invalid executable SHA-256 fingerprint".into());
     }
     let mut ids = HashSet::new();
     for item in &manifest.adjustments {
@@ -265,6 +274,98 @@ fn apply_sandbox_trainer_adjustment_inner(
     lab::apply_sandbox_value_inner(state, pid, start_time, address, expected, replacement)
 }
 
+fn library_adjustment(
+    db: &Connection,
+    trainer_id: i64,
+    adjustment_id: &str,
+    executable_path: &str,
+    sha256: &str,
+) -> Result<(i32, i32), String> {
+    let json: String = db
+        .query_row(
+            "SELECT manifest_json FROM trainer_manifests WHERE id = ?1",
+            [trainer_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Trainer not found".to_string())?;
+    let manifest: TrainerManifest =
+        serde_json::from_str(&json).map_err(|error| error.to_string())?;
+    validate(&manifest)?;
+    let executable = PathBuf::from(executable_path);
+    if !executable.file_name().is_some_and(|name| {
+        name.to_string_lossy()
+            .eq_ignore_ascii_case(&manifest.supported_executable)
+    }) || !manifest
+        .supported_sha256
+        .as_ref()
+        .is_some_and(|expected| expected.eq_ignore_ascii_case(sha256))
+    {
+        return Err("Trainer executable or build fingerprint does not match".into());
+    }
+    let adjustment = manifest
+        .adjustments
+        .iter()
+        .find(|item| item.id == adjustment_id)
+        .ok_or("Adjustment not found in trainer")?;
+    Ok((adjustment.expected, adjustment.replacement))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_library_trainer_adjustment(
+    store: State<'_, Store>,
+    state: State<'_, lab::LibraryAdjustmentState>,
+    id: i64,
+    adjustment_id: String,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    acknowledged: bool,
+) -> Result<lab::AppliedLibraryAdjustment, String> {
+    if !acknowledged {
+        return Err("Confirm this is an eligible single-player session".into());
+    }
+    let path: String = {
+        let db = lock(&store)?;
+        db.query_row(
+            "SELECT executable_path FROM games WHERE id = ?1",
+            [game_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Game not found in your library")?
+    };
+    let path_for_hash = path.clone();
+    let hash = tauri::async_runtime::spawn_blocking(move || {
+        steam::fingerprint(&path_for_hash, game_id).map(|build| build.sha256)
+    })
+    .await
+    .map_err(|error| error.to_string())??;
+    let db = lock(&store)?;
+    let current_path: String = db
+        .query_row(
+            "SELECT executable_path FROM games WHERE id = ?1",
+            [game_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Game not found in your library")?;
+    if current_path != path {
+        return Err("The registered executable changed during verification".into());
+    }
+    let (expected, replacement) = library_adjustment(&db, id, &adjustment_id, &path, &hash)?;
+    lab::apply_library_value_inner(
+        &db,
+        &state,
+        game_id,
+        pid,
+        start_time,
+        address,
+        expected,
+        replacement,
+        acknowledged,
+    )
+}
+
 fn export_trainer_to_path(db: &Connection, id: i64, destination: String) -> Result<String, String> {
     let json: String = db
         .query_row(
@@ -333,6 +434,9 @@ mod tests {
     fn validates_example_and_rejects_duplicate_adjustments() {
         let mut trainer = example();
         validate(&trainer).unwrap();
+        trainer.supported_sha256 = Some("not-a-hash".into());
+        assert!(validate(&trainer).is_err());
+        trainer.supported_sha256 = None;
         trainer.adjustments.push(trainer.adjustments[0].clone());
         assert!(validate(&trainer).is_err());
     }
@@ -405,6 +509,36 @@ mod tests {
         other.game_id = "other-game".into();
         let other_id = insert_manifest(&db, &other, "other-test", "personal").unwrap();
         assert!(sandbox_adjustment(&db, other_id, "lab-probe").is_err());
+    }
+
+    #[test]
+    fn library_definitions_require_exact_executable_hash() {
+        let db = Connection::open_in_memory().unwrap();
+        crate::database(&db).unwrap();
+        let mut trainer = example();
+        trainer.game_id = "personal-game".into();
+        trainer.supported_executable = "example.exe".into();
+        let hash = "a".repeat(64);
+        trainer.supported_sha256 = Some(hash.clone());
+        let id = insert_manifest(&db, &trainer, "library-test", "personal").unwrap();
+        assert_eq!(
+            library_adjustment(&db, id, "lab-probe", "C:\\Games\\example.exe", &hash).unwrap(),
+            (439041101, 439041102)
+        );
+        assert!(library_adjustment(&db, id, "lab-probe", "C:\\Games\\other.exe", &hash).is_err());
+        assert!(library_adjustment(
+            &db,
+            id,
+            "lab-probe",
+            "C:\\Games\\example.exe",
+            &"b".repeat(64)
+        )
+        .is_err());
+        trainer.supported_sha256 = None;
+        let unbound = insert_manifest(&db, &trainer, "unbound-test", "personal").unwrap();
+        assert!(
+            library_adjustment(&db, unbound, "lab-probe", "C:\\Games\\example.exe", &hash).is_err()
+        );
     }
 
     #[test]

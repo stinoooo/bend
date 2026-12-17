@@ -403,6 +403,7 @@ pub fn run() {
             trainer::create_personal_trainer,
             trainer::export_trainer,
             trainer::apply_sandbox_trainer_adjustment,
+            trainer::apply_library_trainer_adjustment,
             trainer::install_example_trainer,
             trainer::remove_trainer
         ])

@@ -758,7 +758,7 @@ pub fn apply_library_value(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn apply_library_value_inner(
+pub(crate) fn apply_library_value_inner(
     db: &Connection,
     state: &LibraryAdjustmentState,
     game_id: i64,
