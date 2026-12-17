@@ -2,13 +2,14 @@ import { useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import {
   BookmarkPlus,
+  Download,
   FolderOpen,
   RotateCcw,
   Save,
   ShieldCheck,
 } from "lucide-react";
 import { toast } from "sonner";
-import { pickLocalFile } from "./filePicker";
+import { pickExportPath, pickLocalFile } from "./filePicker";
 import "./SandboxSaveEditor.css";
 
 type SandboxSave = {
@@ -155,6 +156,26 @@ export default function SandboxSaveEditor() {
     }
   }
 
+  async function exportCopy() {
+    if (!preview) return;
+    setBusy(true);
+    try {
+      const defaultPath = path.replace(/\.bendsave$/i, "-export.bendsave");
+      const destination = await pickExportPath(defaultPath);
+      if (!destination) return;
+      await invoke<string>("export_sandbox_save", {
+        path,
+        destination,
+        expectedHash: preview.hash,
+      });
+      toast.success("Save copy exported");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <>
       <div className="heading">
@@ -252,6 +273,13 @@ export default function SandboxSaveEditor() {
             </span>
           </div>
           <div className="save-actions">
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={exportCopy}
+            >
+              <Download size={16} /> Export copy
+            </button>
             <button
               className="button primary"
               disabled={
