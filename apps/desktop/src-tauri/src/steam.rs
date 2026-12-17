@@ -1,11 +1,16 @@
+use crate::{lock, Store};
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fs::{self, File},
+    io::Read,
     path::{Path, PathBuf},
 };
+use tauri::State;
 use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+const MAX_EXECUTABLE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 struct Target {
     app_id: u32,
@@ -38,6 +43,76 @@ pub struct SteamCandidate {
     name: String,
     executable_path: String,
     observed_build_id: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuildFingerprint {
+    game_id: i64,
+    executable_path: String,
+    size_bytes: u64,
+    sha256: String,
+}
+
+fn fingerprint(path: &str, game_id: i64) -> Result<BuildFingerprint, String> {
+    let canonical = fs::canonicalize(path).map_err(|_| "Game executable is unavailable")?;
+    if !canonical.to_string_lossy().eq_ignore_ascii_case(path)
+        || !canonical.is_file()
+        || canonical
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("The stored game executable is no longer valid".into());
+    }
+    let mut file = File::open(&canonical).map_err(|error| error.to_string())?;
+    let before = file.metadata().map_err(|error| error.to_string())?;
+    let size_bytes = before.len();
+    if size_bytes == 0 || size_bytes > MAX_EXECUTABLE_BYTES {
+        return Err("Executable size is outside the supported range".into());
+    }
+    let mut digest = Sha256::new();
+    let mut buffer = [0u8; 128 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(|error| error.to_string())?;
+        if count == 0 {
+            break;
+        }
+        digest.update(&buffer[..count]);
+    }
+    let after = fs::metadata(&canonical).map_err(|error| error.to_string())?;
+    if after.len() != size_bytes || after.modified().ok() != before.modified().ok() {
+        return Err("The game executable changed during inspection".into());
+    }
+    let sha256 = digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok(BuildFingerprint {
+        game_id,
+        executable_path: path.into(),
+        size_bytes,
+        sha256,
+    })
+}
+
+#[tauri::command]
+pub async fn inspect_game_build(
+    store: State<'_, Store>,
+    game_id: i64,
+) -> Result<BuildFingerprint, String> {
+    let path: String = {
+        let db = lock(&store)?;
+        db.query_row(
+            "SELECT executable_path FROM games WHERE id = ?1",
+            [game_id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Game not found in your library")?
+    };
+    tauri::async_runtime::spawn_blocking(move || fingerprint(&path, game_id))
+        .await
+        .map_err(|error| error.to_string())?
 }
 
 fn value<'a>(line: &'a str, key: &str) -> Option<&'a str> {
@@ -166,6 +241,10 @@ mod tests {
             );
             assert!(TARGETS.iter().any(|target| target.app_id == entry.app_id));
             assert!(Path::new(&entry.executable_path).is_file());
+            let build = fingerprint(&entry.executable_path, 1).unwrap();
+            assert_eq!(build.sha256.len(), 64);
+            assert!(build.size_bytes > 0);
+            println!("{} | sha256 {}", entry.name, build.sha256);
         }
     }
 }

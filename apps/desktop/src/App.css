@@ -509,6 +509,11 @@
   color: var(--amber);
   font-size: 10px;
 }
+.game-fingerprint {
+  color: var(--muted);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
 .favorite {
   color: var(--green);
 }

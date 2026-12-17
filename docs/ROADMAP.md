@@ -3,7 +3,7 @@
 | Release | Theme | Acceptance target | Status |
 | --- | --- | --- | --- |
 | v0.1 | Bend Foundation | Desktop shell, identity, local storage, safe boundaries | In progress |
-| v0.2 | Bend Library | Discovery, compatibility, reviewed profiles, verification | On-demand process detection, targeted Steam discovery, and direct executable launch implemented; trainer support planned |
+| v0.2 | Bend Library | Discovery, compatibility, reviewed profiles, verification | On-demand process detection, targeted Steam discovery, executable fingerprint inspection, and direct launch implemented; trainer support planned |
 | v0.3 | Bend Saves | Supported adapters, backups, restore, comparison | Sandbox adapter, named snapshots, backups, export and restore implemented; broader support planned |
 | v0.5 | Bend Lab | Controlled memory investigation and trainer development | Sandbox and registered-library scans with one verified manual adjustment per workspace, and local manifest authoring/import/export/manual sandbox application implemented; automatic activation planned |
 | v1.0 | Public release | Reviewed offline integrations, signed installer, updates, documentation | Planned |
@@ -17,6 +17,7 @@ Bend's everyday workspace remains simple. Bend Lab contains technical investigat
 - Original campaign and fictional-world artwork: implemented.
 - Native process and memory engine: sandbox and registered-library process identification, bounded 32-bit exact scans, and one verified manual adjustment per workspace implemented; reviewed game-specific integrations pending.
 - Targeted Steam discovery: implemented for three requested games; compatibility unverified.
+- Executable SHA-256 inspection: implemented on demand for registered games; observed builds documented, trainer behavior unverified.
 - Controlled sandbox target: command-line game, native scan, and one direct adjustment path implemented.
 - Threat model: documented in `docs/security/threat-model.md`.
 

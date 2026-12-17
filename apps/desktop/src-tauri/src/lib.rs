@@ -382,6 +382,7 @@ pub fn run() {
             lab::restore_library_value,
             lab::discard_library_adjustment,
             steam::discover_steam_candidates,
+            steam::inspect_game_build,
             add_game,
             remove_game,
             set_favorite,
