@@ -25,6 +25,7 @@ import "./App.css";
 import SandboxSaveEditor from "./SandboxSaveEditor";
 import ActiveGame from "./ActiveGame";
 import SteamDiscovery from "./SteamDiscovery";
+import SandboxLab from "./SandboxLab";
 
 type Screen =
   "home" | "library" | "active" | "profiles" | "saves" | "lab" | "settings";
@@ -959,41 +960,7 @@ function App() {
           ) : screen === "saves" ? (
             <SandboxSaveEditor />
           ) : (
-            <>
-              <Heading
-                eyebrow="ADVANCED WORKSPACE"
-                title="Bend Lab"
-                description="A dedicated place for trainer development and technical investigation."
-              />
-              <div className="lab-intro">
-                <FlaskConical size={28} />
-                <div>
-                  <h2>Native tools in development</h2>
-                  <p>
-                    Process inspection, memory scanning and trainer authoring
-                    are being built for this separate workspace. No game memory
-                    is read or changed in this version.
-                  </p>
-                </div>
-              </div>
-              <div className="lab-roadmap">
-                <div>
-                  <span>01</span>
-                  <strong>Process selection</strong>
-                  <small>Choose an eligible local target</small>
-                </div>
-                <div>
-                  <span>02</span>
-                  <strong>Memory investigation</strong>
-                  <small>Scan and refine values</small>
-                </div>
-                <div>
-                  <span>03</span>
-                  <strong>Trainer creation</strong>
-                  <small>Save validated adjustments</small>
-                </div>
-              </div>
-            </>
+            <SandboxLab />
           )}
         </main>
       </div>

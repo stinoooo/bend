@@ -4,9 +4,13 @@
 
 ## Current state
 
-Version 0.1.0 provides a Tauri desktop shell, original visual identity, local game library, local profile storage, settings, read-only running-game detection, a separate Bend Lab workspace, and a narrow save editor for Bend's own sandbox game. Games can be added by executable path, favourited, searched, and removed from the library. The Library can discover local Steam installations of Blood of Rome, Defilade, and Norland on demand. Discovery reads Steam installation metadata and checks for the expected executable; it does not verify trainer compatibility. The Active game view detects running executables that match library entries on demand. Profiles store numeric values but do not apply them to games. The fictional worlds on Home are artwork concepts, not playable games or supported integrations.
+Version 0.1.0 provides a Tauri desktop shell, original visual identity, local game library, local profile storage, settings, read-only running-game detection, a separate Bend Lab workspace, and a narrow save editor for Bend's own sandbox game. Games can be added by executable path, favourited, searched, and removed from the library. The Library can discover local Steam installations of Blood of Rome, Defilade, and Norland on demand. Discovery reads Steam installation metadata and checks for the expected executable; it does not verify trainer compatibility. The Active game view detects running executables that match library entries on demand. Bend Lab supports bounded, read-only 32-bit integer scans of the original sandbox process. Profiles store numeric values but do not apply them to games. The fictional worlds on Home are artwork concepts, not playable games or supported integrations.
 
-Memory scanning, process attachment, trainer activation, save editing for commercial games, signed updates, and commercial game trainers are **not implemented**. Bend does not modify game memory. See [the integration candidates](docs/integrations/candidates.md) and [the roadmap](docs/ROADMAP.md).
+General game memory scanning, process modification, trainer activation, save editing for commercial games, signed updates, and commercial game trainers are **not implemented**. Bend does not modify game memory. See [the integration candidates](docs/integrations/candidates.md) and [the roadmap](docs/ROADMAP.md).
+
+## Bend Lab sandbox scan
+
+Start the sandbox with `cargo run` from `apps/sandbox-game`, then open Bend Lab in the desktop app and refresh the process list. Select the sandbox PID, enter a signed 32-bit integer from the game's `status` output, and choose **New scan**. After the game value changes, enter the new value and choose **Refine results**. The scan reads committed private read/write memory only and stops at 64 MiB, 1,000 matches, or eight seconds. Returned addresses are temporary observations, not stable trainer pointers. The scanner opens the sandbox process with query and read permissions only. It does not expose a write operation.
 
 ## Sandbox game and saves
 

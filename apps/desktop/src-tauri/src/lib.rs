@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex};
 use sysinfo::System;
 use tauri::{Manager, State};
 
+mod lab;
 mod save;
 mod steam;
 
@@ -286,6 +287,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             list_games,
             list_running_games,
+            lab::list_sandbox_processes,
+            lab::scan_sandbox_exact,
+            lab::refine_sandbox_exact,
             steam::discover_steam_candidates,
             add_game,
             remove_game,
