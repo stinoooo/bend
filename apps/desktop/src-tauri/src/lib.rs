@@ -1,6 +1,13 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, path::PathBuf, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    fs,
+    os::windows::process::CommandExt,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+};
 use sysinfo::System;
 use tauri::{Manager, State};
 
@@ -177,6 +184,40 @@ fn set_favorite(store: State<'_, Store>, id: i64, favorite: bool) -> Result<(), 
     Ok(())
 }
 
+fn launch_executable(stored_path: &str) -> Result<u32, String> {
+    let path = fs::canonicalize(stored_path).map_err(|_| "Game executable is unavailable")?;
+    if !path.to_string_lossy().eq_ignore_ascii_case(stored_path)
+        || !path.is_file()
+        || path
+            .extension()
+            .is_none_or(|ext| !ext.eq_ignore_ascii_case("exe"))
+    {
+        return Err("The game executable changed. Remove and add it again".into());
+    }
+    let directory = path.parent().unwrap_or(Path::new("."));
+    // CREATE_NEW_CONSOLE lets command-line games such as Bend Sandbox receive input.
+    Command::new(&path)
+        .current_dir(directory)
+        .creation_flags(0x0000_0010)
+        .spawn()
+        .map(|child| child.id())
+        .map_err(|error| format!("Could not launch game: {error}"))
+}
+
+#[tauri::command]
+fn launch_game(store: State<'_, Store>, id: i64) -> Result<u32, String> {
+    let path: String = {
+        let db = lock(&store)?;
+        db.query_row(
+            "SELECT executable_path FROM games WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(|_| "Game not found in your library".to_string())?
+    };
+    launch_executable(&path)
+}
+
 #[tauri::command]
 fn list_profiles(store: State<'_, Store>) -> Result<Vec<Profile>, String> {
     let db = lock(&store)?;
@@ -301,6 +342,7 @@ pub fn run() {
             add_game,
             remove_game,
             set_favorite,
+            launch_game,
             list_profiles,
             save_profile,
             delete_profile,
@@ -342,5 +384,18 @@ mod tests {
         };
         let running = detect_running_games(&[game]).unwrap();
         assert!(running.iter().any(|entry| entry.pid == std::process::id()));
+    }
+
+    #[test]
+    fn refuses_missing_game_executable() {
+        assert!(launch_executable("C:\\not-a-real-game\\missing.exe").is_err());
+    }
+
+    #[test]
+    fn launches_existing_executable() {
+        let windows = std::env::var("WINDIR").unwrap();
+        let program = fs::canonicalize(PathBuf::from(windows).join("System32/whoami.exe")).unwrap();
+        let pid = launch_executable(&program.to_string_lossy()).unwrap();
+        assert!(pid > 0);
     }
 }

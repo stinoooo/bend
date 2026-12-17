@@ -11,6 +11,7 @@ import {
   Library,
   Menu,
   Plus,
+  Play,
   Save,
   Search,
   Settings2,
@@ -340,6 +341,18 @@ function LibraryScreen({
       toast.error(String(error));
     }
   }
+  async function launch(game: Game) {
+    if (!isTauri()) {
+      toast.error("Launch is available in the Windows desktop app");
+      return;
+    }
+    try {
+      await call<number>("launch_game", { id: game.id });
+      toast.success(`Started ${game.name}`);
+    } catch (error) {
+      toast.error(String(error));
+    }
+  }
   return (
     <>
       <Heading
@@ -410,6 +423,14 @@ function LibraryScreen({
                 <span title={game.executablePath}>{game.executablePath}</span>
                 <small>Local entry · trainer support not verified</small>
               </div>
+              <button
+                className="icon-button"
+                aria-label={`Launch ${game.name}`}
+                title={`Launch ${game.name}`}
+                onClick={() => launch(game)}
+              >
+                <Play size={18} />
+              </button>
               <button
                 className={`icon-button ${game.favorite ? "favorite" : ""}`}
                 aria-label={
