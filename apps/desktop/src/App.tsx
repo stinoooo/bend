@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CircleHelp,
   FlaskConical,
+  FolderOpen,
   Gamepad2,
   Heart,
   Home,
@@ -27,6 +28,7 @@ import SandboxSaveEditor from "./SandboxSaveEditor";
 import ActiveGame from "./ActiveGame";
 import SteamDiscovery from "./SteamDiscovery";
 import SandboxLab from "./SandboxLab";
+import { pickLocalFile } from "./filePicker";
 
 type Screen =
   "home" | "library" | "active" | "profiles" | "saves" | "lab" | "settings";
@@ -490,12 +492,31 @@ function LibraryScreen({
               </label>
               <label>
                 Executable path
-                <input
-                  required
-                  value={path}
-                  onChange={(event) => setPath(event.target.value)}
-                  placeholder="C:\Games\My Game\game.exe"
-                />
+                <div className="path-picker">
+                  <input
+                    required
+                    value={path}
+                    onChange={(event) => setPath(event.target.value)}
+                    placeholder="C:\Games\My Game\game.exe"
+                  />
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={async () => {
+                      try {
+                        const chosen = await pickLocalFile(
+                          "Windows games",
+                          "exe",
+                        );
+                        if (chosen) setPath(chosen);
+                      } catch (error) {
+                        toast.error(String(error));
+                      }
+                    }}
+                  >
+                    <FolderOpen size={16} /> Browse
+                  </button>
+                </div>
               </label>
               <div className="modal-actions">
                 <button

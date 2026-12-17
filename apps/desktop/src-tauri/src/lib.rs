@@ -329,6 +329,7 @@ fn save_settings(store: State<'_, Store>, settings: Settings) -> Result<(), Stri
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let directory = app.path().app_data_dir()?;
             fs::create_dir_all(&directory)?;

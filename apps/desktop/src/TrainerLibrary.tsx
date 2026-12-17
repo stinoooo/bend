@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { FileJson, Plus, Trash2 } from "lucide-react";
+import { FileJson, FolderOpen, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
+import { pickLocalFile } from "./filePicker";
 import "./TrainerLibrary.css";
 
 type Adjustment = {
@@ -126,6 +127,23 @@ export default function TrainerLibrary() {
           onChange={(event) => setPath(event.target.value)}
           placeholder="C:\path\to\trainer.bendtrainer"
         />
+        <button
+          type="button"
+          className="button secondary"
+          onClick={async () => {
+            try {
+              const chosen = await pickLocalFile(
+                "Bend trainer manifests",
+                "bendtrainer",
+              );
+              if (chosen) setPath(chosen);
+            } catch (error) {
+              toast.error(String(error));
+            }
+          }}
+        >
+          <FolderOpen size={16} /> Browse
+        </button>
         <button className="button secondary" disabled={busy || !path.trim()}>
           <FileJson size={16} /> Import file
         </button>

@@ -26,7 +26,7 @@ npm ci
 npm run tauri dev
 ```
 
-For a browser layout preview, run `npm run dev`. The preview uses browser local storage; the desktop build stores data in a versioned SQLite database in the application data directory. The native backend validates game paths before adding them.
+For a browser layout preview, run `npm run dev`. The preview uses browser local storage; the desktop build stores data in a versioned SQLite database in the application data directory. The Windows desktop app offers native file pickers for game executables, sandbox saves, and trainer manifests. The native backend validates selected paths before using them.
 
 The Library's Launch button starts the stored executable directly from its installation directory after a fresh path check. Some storefront games require their own launcher or arguments and may need to be started from that storefront instead. Launch does not activate a trainer.
 
