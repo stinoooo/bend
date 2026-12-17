@@ -211,6 +211,29 @@ pub fn discover_steam_candidates() -> Vec<SteamCandidate> {
         .collect()
 }
 
+pub(crate) fn targeted_identity(path: &str) -> Result<Option<(u32, String)>, String> {
+    let normalized = path.replace('/', "\\").to_ascii_lowercase();
+    if !normalized.contains("\\steamapps\\common\\") {
+        return Ok(None);
+    }
+    let Some(target) = TARGETS.iter().find(|target| {
+        normalized.ends_with(&target.executable.replace('/', "\\").to_ascii_lowercase())
+    }) else {
+        return Ok(None);
+    };
+    let candidate = discover_steam_candidates()
+        .into_iter()
+        .find(|candidate| {
+            candidate.app_id == target.app_id
+                && candidate.executable_path.eq_ignore_ascii_case(path)
+        })
+        .ok_or("Cannot verify the installed Steam game and build")?;
+    let build_id = candidate
+        .observed_build_id
+        .ok_or("Steam build ID is unavailable")?;
+    Ok(Some((target.app_id, build_id)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +268,12 @@ mod tests {
             assert_eq!(build.sha256.len(), 64);
             assert!(build.size_bytes > 0);
             println!("{} | sha256 {}", entry.name, build.sha256);
+            let identity = targeted_identity(&entry.executable_path).unwrap();
+            assert_eq!(identity.as_ref().map(|value| value.0), Some(entry.app_id));
+            assert_eq!(
+                identity.as_ref().map(|value| value.1.as_str()),
+                entry.observed_build_id.as_deref()
+            );
         }
     }
 }

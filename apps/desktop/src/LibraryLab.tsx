@@ -31,6 +31,8 @@ type Trainer = {
     name: string;
     supportedExecutable: string;
     supportedSha256?: string;
+    supportedSteamAppId?: number;
+    supportedSteamBuildId?: string;
     adjustments: {
       id: string;
       name: string;
@@ -233,7 +235,7 @@ export default function LibraryLab() {
     if (!process || !acknowledged || !selectedAddress) return;
     if (
       !window.confirm(
-        `Apply ${item.name} from ${trainer.manifest.name} to 0x${selectedAddress}?\n\n${trainer.trust === "personal" ? "Personal definition" : "Unverified imported definition"}\nExpected: ${item.expected}\nReplacement: ${item.replacement}\n\nBend will check the executable SHA-256 and current value before writing.`,
+        `Apply ${item.name} from ${trainer.manifest.name} to 0x${selectedAddress}?\n\n${trainer.trust === "personal" ? "Personal definition" : "Unverified imported definition"}\nExpected: ${item.expected}\nReplacement: ${item.replacement}\n\nBend will check the executable SHA-256, targeted Steam build ID, and current value before writing.`,
       )
     )
       return;
@@ -425,6 +427,8 @@ export default function LibraryLab() {
                   {trainer.trust === "personal"
                     ? "Personal"
                     : "Unverified import"}
+                  {trainer.manifest.supportedSteamBuildId &&
+                    ` · Steam build ${trainer.manifest.supportedSteamBuildId}`}
                 </span>
                 <button
                   className="button secondary"
