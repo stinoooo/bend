@@ -11,6 +11,7 @@ import {
 import { toast } from "sonner";
 import { pickExportPath, pickLocalFile } from "./filePicker";
 import "./SandboxSaveEditor.css";
+import GameSaveVault from "./GameSaveVault";
 
 type SandboxSave = {
   format: string;
@@ -182,11 +183,10 @@ export default function SandboxSaveEditor() {
         <div>
           <span className="eyebrow">LOCAL SAVES</span>
           <h1>Save editor</h1>
-          <p>
-            Preview and edit Bend Sandbox Game saves with automatic backups.
-          </p>
+          <p>Manage supported local saves and edit Bend Sandbox Game saves.</p>
         </div>
       </div>
+      <GameSaveVault />
       <div className="settings-panel">
         <h2>Open a sandbox save</h2>
         <p>
