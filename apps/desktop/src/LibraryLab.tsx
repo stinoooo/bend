@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { RefreshCw, Search, Square } from "lucide-react";
+import { RefreshCw, RotateCcw, Search, Square } from "lucide-react";
 import { toast } from "sonner";
 
 type LibraryProcess = {
@@ -16,6 +16,14 @@ type ScanResult = {
   limited: boolean;
   cancelled: boolean;
 };
+type Adjustment = {
+  gameId: number;
+  pid: number;
+  startTime: number;
+  address: string;
+  original: number;
+  replacement: number;
+};
 
 export default function LibraryLab() {
   const [processes, setProcesses] = useState<LibraryProcess[]>([]);
@@ -23,6 +31,10 @@ export default function LibraryLab() {
   const [value, setValue] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
+  const [scannedValue, setScannedValue] = useState<number | null>(null);
+  const [selectedAddress, setSelectedAddress] = useState("");
+  const [replacement, setReplacement] = useState("");
+  const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const process = processes.find(
@@ -33,6 +45,9 @@ export default function LibraryLab() {
     if (!isTauri()) return;
     void invoke<LibraryProcess[]>("list_library_processes")
       .then(setProcesses)
+      .catch((error) => toast.error(String(error)));
+    void invoke<Adjustment | null>("current_library_adjustment")
+      .then(setAdjustment)
       .catch((error) => toast.error(String(error)));
   }, []);
 
@@ -52,6 +67,8 @@ export default function LibraryLab() {
       ) {
         setSelected("");
         setResult(null);
+        setSelectedAddress("");
+        setScannedValue(null);
         setAcknowledged(false);
       }
     } catch (error) {
@@ -87,8 +104,14 @@ export default function LibraryLab() {
         },
       );
       setResult(next);
+      setScannedValue(number);
+      if (!refine || !next.addresses.includes(selectedAddress)) {
+        setSelectedAddress("");
+      }
     } catch (error) {
       setResult(null);
+      setSelectedAddress("");
+      setScannedValue(null);
       toast.error(String(error));
     } finally {
       setBusy(false);
@@ -104,13 +127,76 @@ export default function LibraryLab() {
     }
   }
 
+  async function apply() {
+    if (!process || !acknowledged || !selectedAddress || scannedValue === null)
+      return;
+    const number = Number(replacement);
+    if (
+      !replacement.trim() ||
+      !Number.isInteger(number) ||
+      number < -2147483648 ||
+      number > 2147483647
+    ) {
+      toast.error("Enter a signed 32-bit replacement value");
+      return;
+    }
+    setBusy(true);
+    try {
+      const applied = await invoke<Adjustment>("apply_library_value", {
+        gameId: process.gameId,
+        pid: process.pid,
+        startTime: process.startTime,
+        address: selectedAddress,
+        expected: scannedValue,
+        replacement: number,
+        acknowledged,
+      });
+      setAdjustment(applied);
+      setResult(null);
+      setSelectedAddress("");
+      toast.success("Value changed and verified");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restore() {
+    setBusy(true);
+    try {
+      await invoke("restore_library_value");
+      setAdjustment(null);
+      toast.success("Original value restored");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function forget() {
+    if (!window.confirm("Forget this adjustment without changing game memory?"))
+      return;
+    setBusy(true);
+    try {
+      await invoke("discard_library_adjustment");
+      setAdjustment(null);
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="settings-panel">
-      <h2>Library process scan · read only</h2>
+      <h2>Library process investigation</h2>
       <p>
         Inspect a running game already in your local library. Bend cannot
         reliably detect every game&apos;s online mode. Use this only in an
-        eligible single-player session. This tool cannot change game memory.
+        eligible single-player session. Manual value changes require a scan and
+        native verification.
       </p>
       <div className="lab-controls">
         <label>
@@ -121,6 +207,8 @@ export default function LibraryLab() {
             onChange={(event) => {
               setSelected(event.target.value);
               setResult(null);
+              setSelectedAddress("");
+              setScannedValue(null);
               setAcknowledged(false);
             }}
           >
@@ -200,14 +288,69 @@ export default function LibraryLab() {
           </p>
           <div className="lab-results">
             {result.addresses.slice(0, 100).map((address) => (
-              <span className="lab-address" key={address}>
+              <button
+                className={`lab-address ${selectedAddress === address ? "selected" : ""}`}
+                key={address}
+                type="button"
+                onClick={() => setSelectedAddress(address)}
+              >
                 0x{address}
-              </span>
+              </button>
             ))}
           </div>
           {result.addresses.length > 100 && (
             <p>Showing the first 100 addresses.</p>
           )}
+        </div>
+      )}
+      {selectedAddress && scannedValue !== null && !adjustment && (
+        <div className="lab-controls">
+          <label>
+            Replacement for 0x{selectedAddress}
+            <input
+              type="number"
+              step="1"
+              min="-2147483648"
+              max="2147483647"
+              value={replacement}
+              onChange={(event) => setReplacement(event.target.value)}
+            />
+          </label>
+          <button
+            className="button primary"
+            disabled={!acknowledged || busy}
+            onClick={apply}
+          >
+            Apply once
+          </button>
+        </div>
+      )}
+      {adjustment && (
+        <div className="settings-panel">
+          <h3>Active library adjustment</h3>
+          <p>
+            PID {adjustment.pid} · 0x{adjustment.address} ·{" "}
+            {adjustment.original}
+            {" → "}
+            {adjustment.replacement}. Restore while the same process still holds
+            the applied value. Closing Bend forgets this record.
+          </p>
+          <div className="lab-controls">
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={restore}
+            >
+              <RotateCcw size={16} /> Restore original
+            </button>
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={forget}
+            >
+              Forget tracking
+            </button>
+          </div>
         </div>
       )}
     </div>

@@ -1,4 +1,4 @@
-//! Bounded Windows memory investigation. Writes remain sandbox-only.
+//! Bounded Windows memory investigation and verified manual adjustments.
 use crate::{lock, Store};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -78,6 +78,20 @@ pub struct AppliedAdjustment {
 
 #[derive(Default)]
 pub struct AdjustmentState(Mutex<Option<AppliedAdjustment>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedLibraryAdjustment {
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    original: i32,
+    replacement: i32,
+}
+
+#[derive(Default)]
+pub struct LibraryAdjustmentState(Mutex<Option<AppliedLibraryAdjustment>>);
 
 fn sandbox_process(pid: u32, start_time: u64) -> Result<SandboxProcess, String> {
     let system = System::new_all().map_err(|error| error.to_string())?;
@@ -705,6 +719,140 @@ pub fn discard_sandbox_adjustment(state: State<'_, AdjustmentState>) -> Result<(
     Ok(())
 }
 
+#[tauri::command]
+pub fn current_library_adjustment(
+    state: State<'_, LibraryAdjustmentState>,
+) -> Result<Option<AppliedLibraryAdjustment>, String> {
+    let active = state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")?;
+    Ok(active.clone())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn apply_library_value(
+    store: State<'_, Store>,
+    state: State<'_, LibraryAdjustmentState>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    expected: i32,
+    replacement: i32,
+    acknowledged: bool,
+) -> Result<AppliedLibraryAdjustment, String> {
+    let db = lock(&store)?;
+    apply_library_value_inner(
+        &db,
+        &state,
+        game_id,
+        pid,
+        start_time,
+        address,
+        expected,
+        replacement,
+        acknowledged,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_library_value_inner(
+    db: &Connection,
+    state: &LibraryAdjustmentState,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    expected: i32,
+    replacement: i32,
+    acknowledged: bool,
+) -> Result<AppliedLibraryAdjustment, String> {
+    if !acknowledged {
+        return Err("Confirm this is an eligible single-player session".into());
+    }
+    let mut active = state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")?;
+    if active.is_some() {
+        return Err("Restore or forget the active library adjustment first".into());
+    }
+    let stored_path = game_executable(db, game_id)?;
+    registered_process(pid, start_time, &stored_path)?;
+    let address_value = parse_address(&address)?;
+    let handle = ProcessHandle::open_for_write(pid)?;
+    if !writable_i32_region(&handle, address_value) {
+        return Err("The selected address is not a writable game value".into());
+    }
+    if handle.read_i32(address_value)? != expected {
+        return Err("The value changed since the scan. Scan again before applying".into());
+    }
+    if expected == replacement {
+        return Err("Choose a different value".into());
+    }
+    registered_process(pid, start_time, &stored_path)?;
+    handle.write_i32(address_value, replacement)?;
+    if handle.read_i32(address_value)? != replacement {
+        return Err("Could not verify the new value".into());
+    }
+    registered_process(pid, start_time, &stored_path)?;
+    let adjustment = AppliedLibraryAdjustment {
+        game_id,
+        pid,
+        start_time,
+        address,
+        original: expected,
+        replacement,
+    };
+    *active = Some(adjustment.clone());
+    Ok(adjustment)
+}
+
+#[tauri::command]
+pub fn restore_library_value(
+    store: State<'_, Store>,
+    state: State<'_, LibraryAdjustmentState>,
+) -> Result<(), String> {
+    let db = lock(&store)?;
+    restore_library_value_inner(&db, &state)
+}
+
+fn restore_library_value_inner(
+    db: &Connection,
+    state: &LibraryAdjustmentState,
+) -> Result<(), String> {
+    let mut active = state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")?;
+    let adjustment = active.as_ref().ok_or("No active library adjustment")?;
+    let stored_path = game_executable(db, adjustment.game_id)?;
+    registered_process(adjustment.pid, adjustment.start_time, &stored_path)?;
+    let address = parse_address(&adjustment.address)?;
+    let handle = ProcessHandle::open_for_write(adjustment.pid)?;
+    if !writable_i32_region(&handle, address) || handle.read_i32(address)? != adjustment.replacement
+    {
+        return Err("The game value changed. Automatic restoration is no longer safe".into());
+    }
+    handle.write_i32(address, adjustment.original)?;
+    if handle.read_i32(address)? != adjustment.original {
+        return Err("Could not verify restoration".into());
+    }
+    *active = None;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn discard_library_adjustment(state: State<'_, LibraryAdjustmentState>) -> Result<(), String> {
+    *state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")? = None;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,6 +948,50 @@ mod tests {
         handle.write_i32(address, probe + 1).unwrap();
         assert_eq!(handle.read_i32(address).unwrap(), probe + 1);
         handle.write_i32(address, probe).unwrap();
+        assert_eq!(handle.read_i32(address).unwrap(), probe);
+
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE games (id INTEGER PRIMARY KEY, executable_path TEXT NOT NULL);",
+        )
+        .unwrap();
+        db.execute(
+            "INSERT INTO games (id, executable_path) VALUES (1, ?1)",
+            [&registered_path],
+        )
+        .unwrap();
+        let state = LibraryAdjustmentState::default();
+        let address_text = format!("{address:X}");
+        assert!(apply_library_value_inner(
+            &db,
+            &state,
+            1,
+            pid,
+            target.start_time,
+            address_text.clone(),
+            probe,
+            probe + 1,
+            false,
+        )
+        .is_err());
+        apply_library_value_inner(
+            &db,
+            &state,
+            1,
+            pid,
+            target.start_time,
+            address_text,
+            probe,
+            probe + 1,
+            true,
+        )
+        .unwrap();
+        assert_eq!(handle.read_i32(address).unwrap(), probe + 1);
+        handle.write_i32(address, probe + 2).unwrap();
+        assert!(restore_library_value_inner(&db, &state).is_err());
+        assert_eq!(handle.read_i32(address).unwrap(), probe + 2);
+        handle.write_i32(address, probe + 1).unwrap();
+        restore_library_value_inner(&db, &state).unwrap();
         assert_eq!(handle.read_i32(address).unwrap(), probe);
     }
 

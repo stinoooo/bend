@@ -359,6 +359,7 @@ pub fn run() {
             app.manage(Store(Mutex::new(connection)));
             app.manage(lab::ScanControl::default());
             app.manage(lab::AdjustmentState::default());
+            app.manage(lab::LibraryAdjustmentState::default());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -376,6 +377,10 @@ pub fn run() {
             lab::discard_sandbox_adjustment,
             lab::refine_sandbox_exact,
             lab::refine_library_exact,
+            lab::current_library_adjustment,
+            lab::apply_library_value,
+            lab::restore_library_value,
+            lab::discard_library_adjustment,
             steam::discover_steam_candidates,
             add_game,
             remove_game,
