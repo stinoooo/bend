@@ -14,8 +14,9 @@ use tauri::{Manager, State};
 mod lab;
 mod save;
 mod steam;
+mod trainer;
 
-struct Store(Mutex<Connection>);
+pub(crate) struct Store(Mutex<Connection>);
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -67,11 +68,22 @@ fn database(connection: &Connection) -> Result<(), String> {
            game_id INTEGER REFERENCES games(id) ON DELETE SET NULL,
            values_json TEXT NOT NULL DEFAULT '{}'
          );
-         CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
+         CREATE TABLE IF NOT EXISTS preferences (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS trainer_manifests (
+           id INTEGER PRIMARY KEY,
+           name TEXT NOT NULL,
+           game_id TEXT NOT NULL,
+           manifest_json TEXT NOT NULL,
+           sha256 TEXT NOT NULL UNIQUE,
+           imported_at INTEGER NOT NULL DEFAULT (unixepoch())
+         );
+         UPDATE schema_version SET version = 2 WHERE version < 2;",
     ).map_err(|error| error.to_string())
 }
 
-fn lock<'a>(store: &'a State<'_, Store>) -> Result<std::sync::MutexGuard<'a, Connection>, String> {
+pub(crate) fn lock<'a>(
+    store: &'a State<'_, Store>,
+) -> Result<std::sync::MutexGuard<'a, Connection>, String> {
     store
         .0
         .lock()
@@ -352,7 +364,11 @@ pub fn run() {
             save::list_sandbox_backups,
             save::snapshot_sandbox_save,
             save::write_sandbox_save,
-            save::restore_sandbox_backup
+            save::restore_sandbox_backup,
+            trainer::list_trainers,
+            trainer::import_trainer,
+            trainer::install_example_trainer,
+            trainer::remove_trainer
         ])
         .run(tauri::generate_context!())
         .expect("Bend failed to start");
@@ -366,8 +382,8 @@ mod tests {
     fn migrations_create_required_tables() {
         let db = Connection::open_in_memory().unwrap();
         database(&db).unwrap();
-        let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('games', 'profiles', 'preferences')", [], |row| row.get(0)).unwrap();
-        assert_eq!(count, 3);
+        let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('games', 'profiles', 'preferences', 'trainer_manifests')", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 4);
     }
 
     #[test]

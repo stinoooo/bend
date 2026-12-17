@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import "./SandboxLab.css";
+import TrainerLibrary from "./TrainerLibrary";
 
 type Process = { pid: number; startTime: number; executablePath: string };
 type ScanResult = {
@@ -350,6 +351,7 @@ export default function SandboxLab() {
           </button>
         </div>
       )}
+      <TrainerLibrary />
     </>
   );
 }
