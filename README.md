@@ -10,7 +10,7 @@ General game memory scanning, process modification, trainer activation, save edi
 
 ## Bend Lab sandbox scan
 
-Start the sandbox with `cargo run` from `apps/sandbox-game`, then open Bend Lab in the desktop app and refresh the process list. Select the sandbox PID, enter a signed 32-bit integer from the game's `status` output, and choose **New scan**. After the game value changes, enter the new value and choose **Refine results**. The scan reads committed private read/write memory only and stops at 64 MiB, 1,000 matches, or eight seconds. Returned addresses are temporary observations, not stable trainer pointers. The scanner opens the sandbox process with query and read permissions only. It does not expose a write operation.
+Start the sandbox with `cargo run` from `apps/sandbox-game`, then open Bend Lab in the desktop app and refresh the process list. Select the sandbox PID, enter a signed 32-bit integer from the game's `status` output, and choose **New scan**. After the game value changes, enter the new value and choose **Refine results**. You can stop an active scan. The scan reads committed private read/write memory only and also stops at 64 MiB, 1,000 matches, or eight seconds. Returned addresses are temporary observations, not stable trainer pointers. The scanner opens the sandbox process with query and read permissions only. It does not expose a write operation.
 
 ## Sandbox game and saves
 
