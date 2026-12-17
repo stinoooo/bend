@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { FileJson, FolderOpen, Plus, Trash2 } from "lucide-react";
+import { Download, FileJson, FolderOpen, Plus, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { pickLocalFile } from "./filePicker";
+import { pickExportPath, pickLocalFile } from "./filePicker";
+import TrainerEditor from "./TrainerEditor";
 import "./TrainerLibrary.css";
 
 type Adjustment = {
@@ -28,13 +29,14 @@ type Trainer = {
   };
   sha256: string;
   importedAt: number;
-  trust: "unverified_import";
+  trust: "unverified_import" | "personal";
 };
 
 export default function TrainerLibrary() {
   const [trainers, setTrainers] = useState<Trainer[]>([]);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
+  const [creating, setCreating] = useState(false);
 
   async function reload() {
     setTrainers(await invoke<Trainer[]>("list_trainers"));
@@ -101,6 +103,29 @@ export default function TrainerLibrary() {
     }
   }
 
+  async function exportFile(trainer: Trainer) {
+    setBusy(true);
+    try {
+      const filename =
+        trainer.manifest.name
+          .toLowerCase()
+          .replace(/[^a-z0-9_-]+/g, "-")
+          .replace(/^-|-$/g, "") || "trainer";
+      const destination = await pickExportPath(
+        `${filename}.bendtrainer`,
+        "Bend trainer manifests",
+        "bendtrainer",
+      );
+      if (!destination) return;
+      await invoke<string>("export_trainer", { id: trainer.id, destination });
+      toast.success("Trainer definition exported");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="settings-panel trainer-library">
       <div className="trainer-heading">
@@ -111,14 +136,26 @@ export default function TrainerLibrary() {
             and never run automatically.
           </p>
         </div>
-        <button
-          className="button secondary"
-          onClick={addExample}
-          disabled={busy}
-        >
-          <Plus size={16} /> Add sandbox example
-        </button>
+        <div className="trainer-heading-actions">
+          <button
+            className="button primary"
+            onClick={() => setCreating(true)}
+            disabled={busy || creating}
+          >
+            <Plus size={16} /> Create trainer
+          </button>
+          <button
+            className="button secondary"
+            onClick={addExample}
+            disabled={busy}
+          >
+            Add sandbox example
+          </button>
+        </div>
       </div>
+      {creating && (
+        <TrainerEditor onCreated={reload} onClose={() => setCreating(false)} />
+      )}
       <form className="trainer-import" onSubmit={importFile}>
         <input
           aria-label="Trainer file path"
@@ -158,12 +195,16 @@ export default function TrainerLibrary() {
                 <strong>{trainer.manifest.name}</strong>
                 <small>
                   {trainer.manifest.gameId} · v{trainer.manifest.version} ·
-                  claimed author: {trainer.manifest.author}
+                  {trainer.trust === "personal" ? "author" : "claimed author"}:{" "}
+                  {trainer.manifest.author}
                 </small>
                 <span>
                   {trainer.manifest.adjustments.length} adjustment
                   {trainer.manifest.adjustments.length === 1 ? "" : "s"} ·
-                  Unverified import · Inactive
+                  {trainer.trust === "personal"
+                    ? "Personal"
+                    : "Unverified import"}{" "}
+                  · Inactive
                 </span>
                 <details>
                   <summary>Review definitions</summary>
@@ -176,14 +217,24 @@ export default function TrainerLibrary() {
                   ))}
                 </details>
               </div>
-              <button
-                className="icon-button"
-                aria-label={`Remove ${trainer.manifest.name}`}
-                disabled={busy}
-                onClick={() => remove(trainer)}
-              >
-                <Trash2 size={17} />
-              </button>
+              <div className="trainer-item-actions">
+                <button
+                  className="icon-button"
+                  aria-label={`Export ${trainer.manifest.name}`}
+                  disabled={busy}
+                  onClick={() => exportFile(trainer)}
+                >
+                  <Download size={17} />
+                </button>
+                <button
+                  className="icon-button"
+                  aria-label={`Remove ${trainer.manifest.name}`}
+                  disabled={busy}
+                  onClick={() => remove(trainer)}
+                >
+                  <Trash2 size={17} />
+                </button>
+              </div>
             </div>
           ))}
         </div>

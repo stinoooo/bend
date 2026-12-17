@@ -1,6 +1,6 @@
 # Trainer manifest version 1
 
-Bend Lab accepts local `.bendtrainer` JSON files up to 256 KiB. See [the sandbox example](../../trainers/examples/sandbox-probe.bendtrainer) for a complete document. Import validates and stores the definition in the local SQLite database. It does **not** activate adjustments, attach to a process, or run scripts.
+Bend Lab accepts local `.bendtrainer` JSON files up to 256 KiB. See [the sandbox example](../../trainers/examples/sandbox-probe.bendtrainer) for a complete document. You can create a personal definition in Bend Lab, import an existing file, review definitions, and export a copy. Imports and personal definitions are stored in the local SQLite database. These actions do **not** activate adjustments, attach to a process, or run scripts.
 
 Required top-level fields:
 
@@ -16,4 +16,4 @@ Required top-level fields:
 
 Each adjustment requires a unique lowercase `id` of up to 50 letters, digits, hyphens, or underscores; a `name`; an optional description (the field is required but may be empty); `valueType: "i32"`; `expected` and `replacement` signed 32-bit integers; and `minimum` and `maximum` bounds containing both values. Unknown fields are rejected, including script references. This initial schema records intent; it has no address locator or game fingerprint and cannot be activated. A later schema must add verified resolution and compatibility data before activation is allowed.
 
-Every imported manifest is labeled **Unverified import** regardless of its claimed author. Bend does not infer a signature, safety, game-mode compatibility, or working trainer from a successful import. The bundled sandbox example is development content, not a commercial game integration.
+Every imported manifest is labeled **Unverified import** regardless of its claimed author. Definitions created in Bend Lab are labeled **Personal**; the author is whatever the user entered and is not verified. Exports refuse to overwrite existing files. Bend does not infer a signature, safety, game-mode compatibility, or working trainer from successful creation or import. The bundled sandbox example is development content, not a commercial game integration.

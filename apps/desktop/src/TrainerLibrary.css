@@ -4,6 +4,53 @@
   align-items: start;
   gap: 16px;
 }
+.trainer-heading-actions,
+.trainer-item-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.trainer-editor {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 18px;
+  margin: 18px 0;
+  background: var(--ink);
+}
+.trainer-editor > p {
+  color: var(--muted);
+}
+.trainer-editor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.trainer-editor-grid label {
+  display: grid;
+  gap: 6px;
+  color: var(--ivory);
+  font-size: 12px;
+}
+.trainer-editor-grid input {
+  min-width: 0;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--slate);
+  color: var(--ivory);
+  padding: 9px 11px;
+}
+.trainer-adjustment {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin: 14px 0;
+  padding: 10px 14px;
+}
+.trainer-adjustment legend {
+  color: var(--ivory);
+  padding: 0 5px;
+}
 .trainer-import {
   display: flex;
   gap: 10px;
@@ -47,6 +94,9 @@
   .trainer-heading,
   .trainer-import {
     flex-direction: column;
+  }
+  .trainer-heading-actions {
+    flex-wrap: wrap;
   }
   .trainer-import input {
     width: 100%;

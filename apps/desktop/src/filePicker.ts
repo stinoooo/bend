@@ -13,12 +13,16 @@ export async function pickLocalFile(name: string, extension: string) {
   return typeof selected === "string" ? selected : null;
 }
 
-export async function pickExportPath(defaultPath: string) {
+export async function pickExportPath(
+  defaultPath: string,
+  name = "Bend Sandbox saves",
+  extension = "bendsave",
+) {
   if (!isTauri()) {
     throw new Error("Save export is available in the Windows desktop app");
   }
   return save({
     defaultPath,
-    filters: [{ name: "Bend Sandbox saves", extensions: ["bendsave"] }],
+    filters: [{ name, extensions: [extension] }],
   });
 }

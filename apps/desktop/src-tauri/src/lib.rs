@@ -78,7 +78,28 @@ fn database(connection: &Connection) -> Result<(), String> {
            imported_at INTEGER NOT NULL DEFAULT (unixepoch())
          );
          UPDATE schema_version SET version = 2 WHERE version < 2;",
-    ).map_err(|error| error.to_string())
+    ).map_err(|error| error.to_string())?;
+    let has_origin = connection
+        .prepare("PRAGMA table_info(trainer_manifests)")
+        .map_err(|error| error.to_string())?
+        .query_map([], |row| row.get::<_, String>(1))
+        .map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?
+        .iter()
+        .any(|column| column == "origin");
+    if !has_origin {
+        connection
+            .execute_batch("ALTER TABLE trainer_manifests ADD COLUMN origin TEXT NOT NULL DEFAULT 'unverified_import';")
+            .map_err(|error| error.to_string())?;
+    }
+    connection
+        .execute(
+            "UPDATE schema_version SET version = 3 WHERE version < 3",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 pub(crate) fn lock<'a>(
@@ -369,6 +390,8 @@ pub fn run() {
             save::restore_sandbox_backup,
             trainer::list_trainers,
             trainer::import_trainer,
+            trainer::create_personal_trainer,
+            trainer::export_trainer,
             trainer::install_example_trainer,
             trainer::remove_trainer
         ])
@@ -386,6 +409,34 @@ mod tests {
         database(&db).unwrap();
         let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('games', 'profiles', 'preferences', 'trainer_manifests')", [], |row| row.get(0)).unwrap();
         assert_eq!(count, 4);
+        database(&db).unwrap();
+        let origin: String = db
+            .query_row(
+                "SELECT name FROM pragma_table_info('trainer_manifests') WHERE name = 'origin'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(origin, "origin");
+    }
+
+    #[test]
+    fn migrates_existing_trainer_imports_as_unverified() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE schema_version (version INTEGER NOT NULL); INSERT INTO schema_version VALUES (2); CREATE TABLE trainer_manifests (id INTEGER PRIMARY KEY, name TEXT NOT NULL, game_id TEXT NOT NULL, manifest_json TEXT NOT NULL, sha256 TEXT NOT NULL UNIQUE, imported_at INTEGER NOT NULL DEFAULT (unixepoch())); INSERT INTO trainer_manifests (name, game_id, manifest_json, sha256) VALUES ('old', 'sandbox', '{}', 'old-hash');").unwrap();
+        database(&db).unwrap();
+        let origin: String = db
+            .query_row(
+                "SELECT origin FROM trainer_manifests WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(origin, "unverified_import");
+        let version: i64 = db
+            .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 3);
     }
 
     #[test]
