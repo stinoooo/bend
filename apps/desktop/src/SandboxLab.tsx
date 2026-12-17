@@ -1,6 +1,12 @@
 import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
-import { FlaskConical, RefreshCw, Search, Square } from "lucide-react";
+import {
+  FlaskConical,
+  RefreshCw,
+  Search,
+  Square,
+  RotateCcw,
+} from "lucide-react";
 import { toast } from "sonner";
 import "./SandboxLab.css";
 
@@ -11,12 +17,23 @@ type ScanResult = {
   limited: boolean;
   cancelled: boolean;
 };
+type Adjustment = {
+  pid: number;
+  startTime: number;
+  address: string;
+  original: number;
+  replacement: number;
+};
 
 export default function SandboxLab() {
   const [processes, setProcesses] = useState<Process[]>([]);
   const [selected, setSelected] = useState("");
   const [value, setValue] = useState("100");
   const [result, setResult] = useState<ScanResult | null>(null);
+  const [scannedValue, setScannedValue] = useState<number | null>(null);
+  const [selectedAddress, setSelectedAddress] = useState("");
+  const [replacement, setReplacement] = useState("");
+  const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const process = processes.find(
@@ -37,6 +54,7 @@ export default function SandboxLab() {
       if (!found.some((item) => `${item.pid}:${item.startTime}` === selected)) {
         setSelected("");
         setResult(null);
+        setSelectedAddress("");
       }
     } catch (error) {
       toast.error(String(error));
@@ -57,6 +75,9 @@ export default function SandboxLab() {
     if (!isTauri()) return;
     void invoke<Process[]>("list_sandbox_processes")
       .then(setProcesses)
+      .catch((error) => toast.error(String(error)));
+    void invoke<Adjustment | null>("current_sandbox_adjustment")
+      .then(setAdjustment)
       .catch((error) => toast.error(String(error)));
   }, []);
 
@@ -84,12 +105,80 @@ export default function SandboxLab() {
         },
       );
       setResult(next);
+      setScannedValue(number);
+      setSelectedAddress("");
     } catch (error) {
       toast.error(String(error));
       setResult(null);
+      setSelectedAddress("");
     } finally {
       setBusy(false);
       setScanning(false);
+    }
+  }
+
+  async function apply() {
+    if (!process || !selectedAddress || scannedValue === null) return;
+    const next = Number(replacement);
+    if (!Number.isInteger(next) || next < -2147483648 || next > 2147483647) {
+      toast.error("Enter a 32-bit integer replacement value");
+      return;
+    }
+    if (
+      !window.confirm(
+        "Change this address in the Bend Sandbox Game? A matching number may not be the gameplay value you intended.",
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      const applied = await invoke<Adjustment>("apply_sandbox_value", {
+        pid: process.pid,
+        startTime: process.startTime,
+        address: selectedAddress,
+        expected: scannedValue,
+        replacement: next,
+      });
+      setAdjustment(applied);
+      setResult(null);
+      setSelectedAddress("");
+      toast.success("Sandbox value changed and verified");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function restore() {
+    setBusy(true);
+    try {
+      await invoke("restore_sandbox_value");
+      setAdjustment(null);
+      toast.success("Original sandbox value restored");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function discard() {
+    if (
+      !window.confirm(
+        "Forget this adjustment? Bend will not change the sandbox value. Use this only when restoration is no longer safe or needed.",
+      )
+    )
+      return;
+    setBusy(true);
+    try {
+      await invoke("discard_sandbox_adjustment");
+      setAdjustment(null);
+      toast.success("Adjustment tracking cleared");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -107,10 +196,11 @@ export default function SandboxLab() {
         <div>
           <h2>Sandbox memory scan</h2>
           <p>
-            Read-only exact 32-bit integer scanning. Start the sandbox game,
-            choose its process, and search for a value shown by its status
-            command. Scans stop after 64 MiB, 1,000 matches, or eight seconds.
-            No memory changes are available.
+            Exact 32-bit integer scanning and one controlled adjustment. Start
+            the sandbox game, choose its process, and search for a value shown
+            by its status command. Scans stop after 64 MiB, 1,000 matches, or
+            eight seconds. A selected address may be changed after confirmation;
+            restoration requires the same process and value.
           </p>
         </div>
       </div>
@@ -123,6 +213,7 @@ export default function SandboxLab() {
               onChange={(event) => {
                 setSelected(event.target.value);
                 setResult(null);
+                setSelectedAddress("");
               }}
               disabled={busy}
             >
@@ -191,12 +282,72 @@ export default function SandboxLab() {
           </p>
           <div className="lab-results">
             {result.addresses.slice(0, 100).map((address) => (
-              <code key={address}>0x{address}</code>
+              <button
+                className={
+                  selectedAddress === address
+                    ? "lab-address selected"
+                    : "lab-address"
+                }
+                key={address}
+                onClick={() => setSelectedAddress(address)}
+                disabled={busy || !!adjustment}
+              >
+                0x{address}
+              </button>
             ))}
           </div>
           {result.addresses.length > 100 && (
             <p>Showing the first 100 addresses.</p>
           )}
+          {selectedAddress && !adjustment && (
+            <div className="lab-controls">
+              <label>
+                New 32-bit value for 0x{selectedAddress}
+                <input
+                  type="number"
+                  step="1"
+                  min="-2147483648"
+                  max="2147483647"
+                  value={replacement}
+                  onChange={(event) => setReplacement(event.target.value)}
+                />
+              </label>
+              <button
+                className="button primary"
+                disabled={busy || !replacement.trim()}
+                onClick={apply}
+              >
+                Apply to sandbox
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {adjustment && (
+        <div className="settings-panel">
+          <h2>Active sandbox adjustment</h2>
+          <p>
+            PID {adjustment.pid} · 0x{adjustment.address} ·{" "}
+            {adjustment.original} → {adjustment.replacement}
+          </p>
+          <p>
+            Restoration is attempted only if the same process still holds the
+            applied value.
+          </p>
+          <button
+            className="button secondary"
+            disabled={busy}
+            onClick={restore}
+          >
+            <RotateCcw size={16} /> Restore original value
+          </button>
+          <button
+            className="button secondary"
+            disabled={busy}
+            onClick={discard}
+          >
+            Forget adjustment
+          </button>
         </div>
       )}
     </>

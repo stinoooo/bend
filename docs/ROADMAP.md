@@ -5,7 +5,7 @@
 | v0.1 | Bend Foundation | Desktop shell, identity, local storage, safe boundaries | In progress |
 | v0.2 | Bend Library | Discovery, compatibility, reviewed profiles, verification | On-demand process detection and targeted Steam installation discovery implemented; trainer support planned |
 | v0.3 | Bend Saves | Supported adapters, backups, restore, comparison | Sandbox adapter, named snapshots, backups and restore implemented; broader support planned |
-| v0.5 | Bend Lab | Controlled memory investigation and trainer development | Read-only exact 32-bit sandbox scans implemented; broader scanning and authoring planned |
+| v0.5 | Bend Lab | Controlled memory investigation and trainer development | Exact 32-bit sandbox scans and one verified adjustment implemented; broader scanning and authoring planned |
 | v1.0 | Public release | Reviewed offline integrations, signed installer, updates, documentation | Planned |
 
 Bend's everyday workspace remains simple. Bend Lab contains technical investigation, authoring, scripting, and diagnostics. Both will share the same native engine when those capabilities are ready.
@@ -15,9 +15,9 @@ Bend's everyday workspace remains simple. Bend Lab contains technical investigat
 - Desktop shell and navigation: implemented.
 - Local SQLite storage for games, profiles, and preferences: implemented.
 - Original campaign and fictional-world artwork: implemented.
-- Native process and memory engine: sandbox process identification and bounded read-only 32-bit exact scans implemented; broader engine pending.
+- Native process and memory engine: sandbox process identification, bounded 32-bit exact scans, and one verified adjustment implemented; broader engine pending.
 - Targeted Steam discovery: implemented for three requested games; compatibility unverified.
-- Controlled sandbox target: command-line game and a native read-only scan path implemented.
+- Controlled sandbox target: command-line game, native scan, and one direct adjustment path implemented.
 - Threat model: documented in `docs/security/threat-model.md`.
 
 Do not treat the later milestones as shipped because their navigation destinations exist.

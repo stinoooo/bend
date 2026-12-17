@@ -14,12 +14,15 @@ use tauri::State;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
     System::{
-        Diagnostics::Debug::ReadProcessMemory,
+        Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory},
         Memory::{
             VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_GUARD,
             PAGE_NOACCESS, PAGE_READWRITE,
         },
-        Threading::{OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ},
+        Threading::{
+            OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
+            PROCESS_VM_WRITE,
+        },
     },
 };
 
@@ -48,6 +51,19 @@ pub struct ScanResult {
 
 #[derive(Default)]
 pub struct ScanControl(Mutex<Option<Arc<AtomicBool>>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedAdjustment {
+    pid: u32,
+    start_time: u64,
+    address: String,
+    original: i32,
+    replacement: i32,
+}
+
+#[derive(Default)]
+pub struct AdjustmentState(Mutex<Option<AppliedAdjustment>>);
 
 fn sandbox_process(pid: u32, start_time: u64) -> Result<SandboxProcess, String> {
     let system = System::new_all().map_err(|error| error.to_string())?;
@@ -91,11 +107,22 @@ pub fn list_sandbox_processes() -> Result<Vec<SandboxProcess>, String> {
 struct ProcessHandle(HANDLE);
 impl ProcessHandle {
     fn open(pid: u32) -> Result<Self, String> {
-        // SAFETY: OpenProcess receives a validated PID and only query/read rights. The handle is closed by Drop.
-        let handle = unsafe { OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, 0, pid) };
+        Self::open_with_access(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)
+    }
+
+    fn open_for_write(pid: u32) -> Result<Self, String> {
+        Self::open_with_access(
+            pid,
+            PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION,
+        )
+    }
+
+    fn open_with_access(pid: u32, access: u32) -> Result<Self, String> {
+        // SAFETY: OpenProcess receives a validated PID and caller-selected minimal rights. The handle is closed by Drop.
+        let handle = unsafe { OpenProcess(access, 0, pid) };
         if handle.is_null() {
             return Err(format!(
-                "Cannot read sandbox process: {}",
+                "Cannot access sandbox process: {}",
                 std::io::Error::last_os_error()
             ));
         }
@@ -115,6 +142,36 @@ impl ProcessHandle {
             )
         };
         count.min(buffer.len())
+    }
+
+    fn write_i32(&self, address: usize, value: i32) -> Result<(), String> {
+        let bytes = value.to_le_bytes();
+        let mut written = 0;
+        // SAFETY: bytes is a valid four-byte source; the OS validates the remote writable address.
+        let success = unsafe {
+            WriteProcessMemory(
+                self.0,
+                address as *const c_void,
+                bytes.as_ptr().cast(),
+                bytes.len(),
+                &mut written,
+            )
+        };
+        if success == 0 || written != bytes.len() {
+            return Err(format!(
+                "Memory write failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_i32(&self, address: usize) -> Result<i32, String> {
+        let mut bytes = [0u8; 4];
+        if self.read(address, &mut bytes) != 4 {
+            return Err("The selected address is no longer readable".into());
+        }
+        Ok(i32::from_le_bytes(bytes))
     }
 }
 impl Drop for ProcessHandle {
@@ -293,6 +350,125 @@ pub fn refine_sandbox_exact(
     })
 }
 
+fn writable_i32_region(handle: &ProcessHandle, address: usize) -> bool {
+    if !address.is_multiple_of(4) {
+        return false;
+    }
+    let mut info = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: info is writable and the owned handle is valid for querying the remote address.
+    let size = unsafe {
+        VirtualQueryEx(
+            handle.0,
+            address as *const c_void,
+            &mut info,
+            size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    size != 0
+        && info.State == MEM_COMMIT
+        && info.Type == MEM_PRIVATE
+        && info.Protect == PAGE_READWRITE
+        && address
+            .checked_add(4)
+            .is_some_and(|end| end <= (info.BaseAddress as usize).saturating_add(info.RegionSize))
+}
+
+fn parse_address(address: &str) -> Result<usize, String> {
+    if address.is_empty()
+        || address.len() > 16
+        || !address.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("Invalid scan address".into());
+    }
+    usize::from_str_radix(address, 16).map_err(|_| "Invalid scan address".into())
+}
+
+#[tauri::command]
+pub fn current_sandbox_adjustment(
+    state: State<'_, AdjustmentState>,
+) -> Result<Option<AppliedAdjustment>, String> {
+    let current = state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")?;
+    Ok(current.clone())
+}
+
+#[tauri::command]
+pub fn apply_sandbox_value(
+    state: State<'_, AdjustmentState>,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    expected: i32,
+    replacement: i32,
+) -> Result<AppliedAdjustment, String> {
+    let mut active = state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")?;
+    if active.is_some() {
+        return Err("Restore the active sandbox adjustment before applying another".into());
+    }
+    sandbox_process(pid, start_time)?;
+    let address_value = parse_address(&address)?;
+    let handle = ProcessHandle::open_for_write(pid)?;
+    if !writable_i32_region(&handle, address_value) {
+        return Err("The selected address is not a writable sandbox value".into());
+    }
+    if handle.read_i32(address_value)? != expected {
+        return Err("The value changed since the scan. Scan again before applying".into());
+    }
+    if expected == replacement {
+        return Err("Choose a different value".into());
+    }
+    handle.write_i32(address_value, replacement)?;
+    if handle.read_i32(address_value)? != replacement {
+        return Err("Could not verify the new value".into());
+    }
+    sandbox_process(pid, start_time)?;
+    let adjustment = AppliedAdjustment {
+        pid,
+        start_time,
+        address,
+        original: expected,
+        replacement,
+    };
+    *active = Some(adjustment.clone());
+    Ok(adjustment)
+}
+
+#[tauri::command]
+pub fn restore_sandbox_value(state: State<'_, AdjustmentState>) -> Result<(), String> {
+    let mut active = state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")?;
+    let adjustment = active.as_ref().ok_or("No active sandbox adjustment")?;
+    sandbox_process(adjustment.pid, adjustment.start_time)?;
+    let address = parse_address(&adjustment.address)?;
+    let handle = ProcessHandle::open_for_write(adjustment.pid)?;
+    if !writable_i32_region(&handle, address) || handle.read_i32(address)? != adjustment.replacement
+    {
+        return Err("The sandbox value changed. Automatic restoration is no longer safe".into());
+    }
+    handle.write_i32(address, adjustment.original)?;
+    if handle.read_i32(address)? != adjustment.original {
+        return Err("Could not verify restoration".into());
+    }
+    *active = None;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn discard_sandbox_adjustment(state: State<'_, AdjustmentState>) -> Result<(), String> {
+    *state
+        .0
+        .lock()
+        .map_err(|_| "Adjustment state is unavailable")? = None;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,6 +487,19 @@ mod tests {
         let mut bytes = [0u8; 4];
         assert_eq!(handle.read((&*value as *const i32) as usize, &mut bytes), 4);
         assert_eq!(i32::from_le_bytes(bytes), *value);
+    }
+
+    #[test]
+    fn writes_and_restores_current_process_value() {
+        let value = Box::new(0x1234_5678_i32);
+        let address = (&*value as *const i32) as usize;
+        let handle = ProcessHandle::open_for_write(std::process::id()).unwrap();
+        assert!(writable_i32_region(&handle, address));
+        assert_eq!(handle.read_i32(address).unwrap(), 0x1234_5678);
+        handle.write_i32(address, 42).unwrap();
+        assert_eq!(handle.read_i32(address).unwrap(), 42);
+        handle.write_i32(address, 0x1234_5678).unwrap();
+        assert_eq!(handle.read_i32(address).unwrap(), 0x1234_5678);
     }
 
     #[test]
@@ -336,5 +525,22 @@ mod tests {
         let stopped = scan(pid, target.start_time, 100, &cancel).unwrap();
         assert!(stopped.cancelled);
         assert_eq!(stopped.bytes_scanned, 0);
+
+        let probe = 0x1A2B_3C4D_i32;
+        let candidate = scan(pid, target.start_time, probe, &AtomicBool::new(false)).unwrap();
+        let handle = ProcessHandle::open_for_write(pid).unwrap();
+        let address = candidate
+            .addresses
+            .iter()
+            .filter_map(|text| parse_address(text).ok())
+            .find(|address| {
+                writable_i32_region(&handle, *address)
+                    && handle.read_i32(*address).ok() == Some(probe)
+            })
+            .expect("sandbox lab probe must be found");
+        handle.write_i32(address, probe + 1).unwrap();
+        assert_eq!(handle.read_i32(address).unwrap(), probe + 1);
+        handle.write_i32(address, probe).unwrap();
+        assert_eq!(handle.read_i32(address).unwrap(), probe);
     }
 }
