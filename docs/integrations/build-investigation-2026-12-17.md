@@ -12,7 +12,9 @@ Steam lists [Blood of Rome](https://store.steampowered.com/app/2659460/Blood_of_
 
 During this investigation, Defilade's local Steam manifest advanced from build `27469861` to `27478399` while the executable hash remained unchanged. Content can change outside the executable. Bend therefore checks both the executable hash and the current Steam build ID before applying a targeted game's stored trainer definition.
 
-Norland was launched and an existing save was loaded to inspect the UI. No Bend memory adjustment was applied. No stable value address, pointer path, pattern, or per-build trainer has been verified for any of the three games. Existing user saves must be preserved while testing.
+Norland was launched and an existing save was loaded to inspect the UI. No stable value address, pointer path, pattern, or per-build trainer has been verified for any of the three games. Existing user saves must be preserved while testing.
+
+On 18 December, a byte-for-byte disposable copy of that save was loaded. The game displayed 852,709 gold. A 64 MiB integer scan found no matches and reached its resource limit. A 512 MiB scan found one aligned candidate. Bend changed that candidate to 852,710 and verified the memory write, but the game's displayed gold remained 852,709. Bend then restored the original bytes and the disposable save was removed after confirming it still matched the original SHA-256. This candidate is not a verified gold value and must not be used in a trainer.
 
 ## Local save vault
 

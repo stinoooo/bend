@@ -201,8 +201,8 @@ export default function SandboxLab() {
             Exact 32-bit integer scanning and one controlled adjustment. Start
             the sandbox game, choose its process, and search for a value shown
             by its status command. Scans stop after 64 MiB, 1,000 matches, or
-            eight seconds. A selected address may be changed after confirmation;
-            restoration requires the same process and value.
+            twelve seconds. A selected address may be changed after
+            confirmation; restoration requires the same process and value.
           </p>
         </div>
       </div>

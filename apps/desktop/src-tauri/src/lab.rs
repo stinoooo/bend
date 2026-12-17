@@ -30,11 +30,12 @@ use windows_sys::Win32::{
     },
 };
 
-const MAX_SCAN_BYTES: usize = 64 * 1024 * 1024;
+const MAX_SANDBOX_SCAN_BYTES: usize = 64 * 1024 * 1024;
+const MAX_LIBRARY_SCAN_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RESULTS: usize = 1000;
 const MAX_REGIONS: usize = 20_000;
 const CHUNK_BYTES: usize = 64 * 1024;
-const MAX_DURATION: Duration = Duration::from_secs(8);
+const MAX_DURATION: Duration = Duration::from_secs(12);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -390,6 +391,11 @@ fn scan_pattern_target(
         return Err("Unsupported scan value size".into());
     }
     let identity = verify_identity(pid, start_time, stored_path)?;
+    let max_scan_bytes = if stored_path.is_some() {
+        MAX_LIBRARY_SCAN_BYTES
+    } else {
+        MAX_SANDBOX_SCAN_BYTES
+    };
     let handle = ProcessHandle::open(pid)?;
     let started = Instant::now();
     let mut address = 0usize;
@@ -401,7 +407,7 @@ fn scan_pattern_target(
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        if bytes_scanned >= MAX_SCAN_BYTES
+        if bytes_scanned >= max_scan_bytes
             || addresses.len() >= MAX_RESULTS
             || started.elapsed() > MAX_DURATION
         {
@@ -438,14 +444,14 @@ fn scan_pattern_target(
         let mut offset = 0;
         let mut overlap = Vec::new();
         while offset < info.RegionSize
-            && bytes_scanned < MAX_SCAN_BYTES
+            && bytes_scanned < max_scan_bytes
             && addresses.len() < MAX_RESULTS
             && started.elapsed() <= MAX_DURATION
             && !cancel.load(Ordering::Relaxed)
         {
             let count = CHUNK_BYTES
                 .min(info.RegionSize - offset)
-                .min(MAX_SCAN_BYTES - bytes_scanned);
+                .min(max_scan_bytes - bytes_scanned);
             let mut buffer = vec![0u8; count];
             let actual = handle.read(base + offset, &mut buffer);
             if actual > 0 {
