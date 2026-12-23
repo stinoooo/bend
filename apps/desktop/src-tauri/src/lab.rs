@@ -13,7 +13,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use sysinfo::{Pid, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 use tauri::State;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -1126,15 +1126,24 @@ fn current_library_adjustment_inner(
         .lock()
         .map_err(|_| "Adjustment state is unavailable")?;
     if let Some(adjustment) = active.as_ref() {
-        let system = System::new_all().map_err(|error| error.to_string())?;
-        let same_process = system
-            .process(Pid::from_u32(adjustment.pid))
-            .is_some_and(|process| process.start_time() == adjustment.start_time);
-        if !same_process {
+        if !same_process_instance(adjustment.pid, adjustment.start_time)? {
             *active = None;
         }
     }
     Ok(active.clone())
+}
+
+fn same_process_instance(pid: u32, start_time: u64) -> Result<bool, String> {
+    let mut system = System::new().map_err(|error| error.to_string())?;
+    let pid = Pid::from_u32(pid);
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        false,
+        ProcessRefreshKind::nothing(),
+    );
+    Ok(system
+        .process(pid)
+        .is_some_and(|process| process.start_time() == start_time))
 }
 
 #[tauri::command]
@@ -1425,6 +1434,20 @@ mod tests {
             replacement: 20,
         })));
         assert!(current_library_adjustment_inner(&state).unwrap().is_none());
+    }
+
+    #[test]
+    fn keeps_only_the_same_process_instance() {
+        let pid = std::process::id();
+        let mut system = System::new().unwrap();
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+            false,
+            ProcessRefreshKind::nothing(),
+        );
+        let start_time = system.process(Pid::from_u32(pid)).unwrap().start_time();
+        assert!(same_process_instance(pid, start_time).unwrap());
+        assert!(!same_process_instance(pid, start_time + 1).unwrap());
     }
 
     #[test]
