@@ -96,6 +96,19 @@ fn database(connection: &Connection) -> Result<(), String> {
            sha256 TEXT NOT NULL UNIQUE,
            imported_at INTEGER NOT NULL DEFAULT (unixepoch())
          );
+         CREATE TABLE IF NOT EXISTS lab_address_notes (
+           id INTEGER PRIMARY KEY,
+           game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+           pid INTEGER NOT NULL,
+           start_time INTEGER NOT NULL,
+           address TEXT NOT NULL,
+           value_type TEXT NOT NULL,
+           scan_value TEXT NOT NULL,
+           description TEXT NOT NULL,
+           group_name TEXT NOT NULL,
+           created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+           UNIQUE(game_id, pid, start_time, address, value_type)
+         );
          UPDATE schema_version SET version = 2 WHERE version < 2;",
     ).map_err(|error| error.to_string())?;
     let has_origin = connection
@@ -115,6 +128,12 @@ fn database(connection: &Connection) -> Result<(), String> {
     connection
         .execute(
             "UPDATE schema_version SET version = 3 WHERE version < 3",
+            [],
+        )
+        .map_err(|error| error.to_string())?;
+    connection
+        .execute(
+            "UPDATE schema_version SET version = 4 WHERE version < 4",
             [],
         )
         .map_err(|error| error.to_string())?;
@@ -528,6 +547,9 @@ pub fn run() {
             lab::restore_library_value,
             lab::discard_library_adjustment,
             lab::restore_all_adjustments,
+            lab::list_library_address_notes,
+            lab::save_library_address_note,
+            lab::remove_library_address_note,
             steam::discover_steam_candidates,
             steam::inspect_game_build,
             add_game,
@@ -592,8 +614,8 @@ mod tests {
     fn migrations_create_required_tables() {
         let db = Connection::open_in_memory().unwrap();
         database(&db).unwrap();
-        let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('games', 'profiles', 'preferences', 'trainer_manifests')", [], |row| row.get(0)).unwrap();
-        assert_eq!(count, 4);
+        let count: i64 = db.query_row("SELECT count(*) FROM sqlite_master WHERE name IN ('games', 'profiles', 'preferences', 'trainer_manifests', 'lab_address_notes')", [], |row| row.get(0)).unwrap();
+        assert_eq!(count, 5);
         database(&db).unwrap();
         let origin: String = db
             .query_row(
@@ -621,7 +643,7 @@ mod tests {
         let version: i64 = db
             .query_row("SELECT version FROM schema_version", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
     }
 
     #[test]

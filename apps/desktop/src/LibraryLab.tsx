@@ -34,6 +34,17 @@ type Observation = {
   previous: string | null;
   current: string;
 };
+type AddressNote = {
+  id: number;
+  gameId: number;
+  pid: number;
+  startTime: number;
+  address: string;
+  valueType: ScanType;
+  scanValue: string;
+  description: string;
+  groupName: string;
+};
 type ScanType =
   "u8" | "i16" | "i32" | "i64" | "f32" | "f64" | "utf8" | "hex" | "aob";
 type ComparisonMode = "changed" | "unchanged" | "increased" | "decreased";
@@ -162,6 +173,13 @@ export default function LibraryLab({
   const [scannedValue, setScannedValue] = useState<number | null>(null);
   const [selectedAddress, setSelectedAddress] = useState("");
   const [observation, setObservation] = useState<Observation | null>(null);
+  const [addressNotes, setAddressNotes] = useState<AddressNote[]>([]);
+  const [noteDescription, setNoteDescription] = useState("");
+  const [noteGroup, setNoteGroup] = useState("");
+  const [noteRead, setNoteRead] = useState<{
+    id: number;
+    value: string;
+  } | null>(null);
   const [replacement, setReplacement] = useState("");
   const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
   const activeAdjustmentPid = adjustment?.pid;
@@ -171,6 +189,10 @@ export default function LibraryLab({
   const [scanning, setScanning] = useState(false);
   const process = processes.find(
     (item) => `${item.gameId}:${item.pid}:${item.startTime}` === selected,
+  );
+  const selectedGameId = process?.gameId;
+  const visibleAddressNotes = addressNotes.filter(
+    (note) => note.gameId === selectedGameId,
   );
   const filteredAddresses = (result?.addresses ?? []).filter((address) =>
     address
@@ -217,6 +239,23 @@ export default function LibraryLab({
   }, [restoreEpoch]);
 
   useEffect(() => {
+    if (!isTauri() || selectedGameId === undefined) return;
+    let active = true;
+    void invoke<AddressNote[]>("list_library_address_notes", {
+      gameId: selectedGameId,
+    })
+      .then((notes) => {
+        if (active) setAddressNotes(notes);
+      })
+      .catch((error) => {
+        if (active) toast.error(String(error));
+      });
+    return () => {
+      active = false;
+    };
+  }, [selected, selectedGameId]);
+
+  useEffect(() => {
     if (
       !isTauri() ||
       activeAdjustmentPid === undefined ||
@@ -249,6 +288,7 @@ export default function LibraryLab({
         )
       ) {
         setSelected("");
+        setAddressNotes([]);
         setResult(null);
         setRegionPage(null);
         setAddressFilter("");
@@ -437,6 +477,84 @@ export default function LibraryLab({
     }
   }
 
+  async function saveAddressNote() {
+    if (!process || !acknowledged || !selectedAddress || !result) return;
+    const description = noteDescription.trim();
+    const groupName = noteGroup.trim();
+    if (!description || description.length > 100 || groupName.length > 40) {
+      toast.error(
+        "Enter a description of 1–100 characters and an optional group of up to 40 characters",
+      );
+      return;
+    }
+    setBusy(true);
+    try {
+      await invoke<number>("save_library_address_note", {
+        gameId: process.gameId,
+        pid: process.pid,
+        startTime: process.startTime,
+        address: selectedAddress,
+        valueType: scanType,
+        scanValue: resultValue,
+        description,
+        groupName,
+        acknowledged,
+      });
+      setAddressNotes(
+        await invoke<AddressNote[]>("list_library_address_notes", {
+          gameId: process.gameId,
+        }),
+      );
+      setNoteDescription("");
+      toast.success("Address note saved for this process session");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function readAddressNote(note: AddressNote) {
+    if (
+      !process ||
+      !acknowledged ||
+      note.pid !== process.pid ||
+      note.startTime !== process.startTime
+    )
+      return;
+    setBusy(true);
+    try {
+      const current = await invoke<string>("read_library_scan_value", {
+        gameId: note.gameId,
+        pid: note.pid,
+        startTime: note.startTime,
+        valueType: note.valueType,
+        scanValue: note.scanValue,
+        address: note.address,
+      });
+      setNoteRead({ id: note.id, value: current });
+    } catch (error) {
+      setNoteRead(null);
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function removeAddressNote(note: AddressNote) {
+    setBusy(true);
+    try {
+      await invoke("remove_library_address_note", { id: note.id });
+      setAddressNotes((notes) => notes.filter((item) => item.id !== note.id));
+      if (noteRead?.id === note.id) setNoteRead(null);
+      toast.success("Address note removed");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function apply() {
     if (!process || !acknowledged || !selectedAddress || scannedValue === null)
       return;
@@ -560,6 +678,8 @@ export default function LibraryLab({
             disabled={busy}
             onChange={(event) => {
               setSelected(event.target.value);
+              setAddressNotes([]);
+              setNoteRead(null);
               setResult(null);
               setRegionPage(null);
               setAddressFilter("");
@@ -899,6 +1019,98 @@ export default function LibraryLab({
               0x{selectedAddress} · Previous read: {observation.previous ?? "—"}
               {" · "}Current read: {observation.current}
             </span>
+          )}
+        </div>
+      )}
+      {process && (
+        <div className="settings-panel">
+          <h3>Saved address notes</h3>
+          <p>
+            Notes retain an absolute address for one process session. They never
+            activate a trainer or transfer to a restarted game.
+          </p>
+          {selectedAddress && result && acknowledged && (
+            <div className="lab-controls">
+              <label>
+                Description for 0x{selectedAddress}
+                <input
+                  value={noteDescription}
+                  maxLength={100}
+                  onChange={(event) => setNoteDescription(event.target.value)}
+                  placeholder="What this address may represent"
+                />
+              </label>
+              <label>
+                Group (optional)
+                <input
+                  value={noteGroup}
+                  maxLength={40}
+                  onChange={(event) => setNoteGroup(event.target.value)}
+                  placeholder="Investigation group"
+                />
+              </label>
+              <button
+                className="button secondary"
+                disabled={busy || !noteDescription.trim()}
+                onClick={saveAddressNote}
+              >
+                Save address
+              </button>
+            </div>
+          )}
+          {visibleAddressNotes.length === 0 ? (
+            <p>No saved address notes for this game.</p>
+          ) : (
+            <div className="lab-region-scroll">
+              <table className="lab-region-table">
+                <thead>
+                  <tr>
+                    <th>Group</th>
+                    <th>Description</th>
+                    <th>Address</th>
+                    <th>Type</th>
+                    <th>Session</th>
+                    <th>Current read</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleAddressNotes.map((note) => {
+                    const sameSession =
+                      note.pid === process.pid &&
+                      note.startTime === process.startTime;
+                    return (
+                      <tr key={note.id}>
+                        <td>{note.groupName || "—"}</td>
+                        <td>{note.description}</td>
+                        <td>0x{note.address}</td>
+                        <td>{scanLabels[note.valueType]}</td>
+                        <td>{sameSession ? "Current" : "Previous"}</td>
+                        <td>
+                          {noteRead?.id === note.id ? noteRead.value : "—"}
+                        </td>
+                        <td>
+                          <button
+                            className="button secondary"
+                            disabled={!sameSession || !acknowledged || busy}
+                            onClick={() => readAddressNote(note)}
+                          >
+                            Read
+                          </button>{" "}
+                          <button
+                            className="button secondary"
+                            disabled={busy}
+                            onClick={() => removeAddressNote(note)}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}

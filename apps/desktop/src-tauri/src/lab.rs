@@ -1,6 +1,6 @@
 //! Bounded Windows memory investigation and verified manual adjustments.
 use crate::{lock, Store};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::c_void,
@@ -82,6 +82,20 @@ pub struct MemoryRegion {
 pub struct MemoryRegionPage {
     regions: Vec<MemoryRegion>,
     next_address: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAddressNote {
+    id: i64,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    value_type: String,
+    scan_value: String,
+    description: String,
+    group_name: String,
 }
 
 #[derive(Default)]
@@ -1277,6 +1291,102 @@ pub fn read_library_scan_value(
     )
 }
 
+fn valid_note_text(value: &str, max_chars: usize) -> bool {
+    !value.is_empty()
+        && value == value.trim()
+        && value.chars().count() <= max_chars
+        && !value.chars().any(char::is_control)
+}
+
+#[tauri::command]
+pub fn list_library_address_notes(
+    store: State<'_, Store>,
+    game_id: i64,
+) -> Result<Vec<LibraryAddressNote>, String> {
+    let db = lock(&store)?;
+    game_executable(&db, game_id)?;
+    let mut statement = db.prepare("SELECT id, game_id, pid, start_time, address, value_type, scan_value, description, group_name FROM lab_address_notes WHERE game_id = ?1 ORDER BY group_name COLLATE NOCASE, description COLLATE NOCASE, id LIMIT 250").map_err(|error| error.to_string())?;
+    let rows = statement
+        .query_map([game_id], |row| {
+            let stored_start_time: i64 = row.get(3)?;
+            Ok(LibraryAddressNote {
+                id: row.get(0)?,
+                game_id: row.get(1)?,
+                pid: row.get(2)?,
+                start_time: u64::try_from(stored_start_time)
+                    .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(3, stored_start_time))?,
+                address: row.get(4)?,
+                value_type: row.get(5)?,
+                scan_value: row.get(6)?,
+                description: row.get(7)?,
+                group_name: row.get(8)?,
+            })
+        })
+        .map_err(|error| error.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn save_library_address_note(
+    store: State<'_, Store>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    address: String,
+    value_type: String,
+    scan_value: String,
+    description: String,
+    group_name: String,
+    acknowledged: bool,
+) -> Result<i64, String> {
+    if !acknowledged {
+        return Err("Confirm this is an eligible single-player session".into());
+    }
+    if !valid_note_text(&description, 100)
+        || (!group_name.is_empty() && !valid_note_text(&group_name, 40))
+    {
+        return Err(
+            "Use a description of 1–100 characters and an optional group of up to 40 characters"
+                .into(),
+        );
+    }
+    let address = format!("{:X}", parse_address(&address)?);
+    typed_scan_pattern(&value_type, &scan_value)?;
+    let start_time = i64::try_from(start_time).map_err(|_| "Invalid process start time")?;
+    let db = lock(&store)?;
+    let stored_path = game_executable(&db, game_id)?;
+    registered_process(pid, start_time as u64, &stored_path)?;
+    let count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM lab_address_notes WHERE game_id = ?1",
+            [game_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| error.to_string())?;
+    if count >= 250 {
+        return Err("This game already has 250 saved address notes".into());
+    }
+    db.execute("INSERT INTO lab_address_notes(game_id, pid, start_time, address, value_type, scan_value, description, group_name) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)", params![game_id, pid, start_time, address, value_type, scan_value, description, group_name]).map_err(|error| {
+        if error.to_string().contains("UNIQUE") { "That address and value type are already saved for this process session".to_string() } else { error.to_string() }
+    })?;
+    Ok(db.last_insert_rowid())
+}
+
+#[tauri::command]
+pub fn remove_library_address_note(store: State<'_, Store>, id: i64) -> Result<(), String> {
+    let db = lock(&store)?;
+    if db
+        .execute("DELETE FROM lab_address_notes WHERE id = ?1", [id])
+        .map_err(|error| error.to_string())?
+        == 0
+    {
+        return Err("Saved address note not found".into());
+    }
+    Ok(())
+}
+
 fn read_scan_value_target(
     pid: u32,
     start_time: u64,
@@ -1878,6 +1988,14 @@ pub fn restore_all_adjustments(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn address_note_text_rejects_control_characters_and_long_labels() {
+        assert!(valid_note_text("Gold candidate", 100));
+        assert!(!valid_note_text(" Gold", 100));
+        assert!(!valid_note_text("A\nB", 100));
+        assert!(!valid_note_text(&"x".repeat(101), 100));
+    }
 
     #[test]
     fn global_restore_reports_each_outcome_without_stopping_at_failure() {
