@@ -44,6 +44,29 @@
   border-color: var(--green);
   background: #263b27;
 }
+.lab-region-scroll {
+  max-height: 300px;
+  overflow: auto;
+}
+.lab-region-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+  text-align: left;
+}
+.lab-region-table th,
+.lab-region-table td {
+  border-bottom: 1px solid var(--border);
+  padding: 8px;
+  white-space: nowrap;
+}
+.lab-region-table th {
+  color: var(--muted);
+}
+.lab-region-table td:first-child {
+  color: var(--green);
+  font-family: "JetBrains Mono Variable", monospace;
+}
 .lab-acknowledgement {
   display: flex;
   align-items: center;
@@ -57,6 +80,6 @@
 .lab-process-path {
   overflow-wrap: anywhere;
   color: var(--muted);
-  font-family: var(--mono);
+  font-family: "JetBrains Mono Variable", monospace;
   font-size: 11px;
 }

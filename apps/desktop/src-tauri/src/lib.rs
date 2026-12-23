@@ -506,6 +506,7 @@ pub fn run() {
             list_running_games,
             lab::list_sandbox_processes,
             lab::list_library_processes,
+            lab::list_library_memory_regions,
             lab::scan_sandbox_exact,
             lab::scan_library_exact,
             lab::scan_library_float,

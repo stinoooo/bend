@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { RefreshCw, RotateCcw, Search, Square } from "lucide-react";
 import { toast } from "sonner";
+import "./SandboxLab.css";
 
 type LibraryProcess = {
   gameId: number;
@@ -15,6 +16,17 @@ type ScanResult = {
   bytesScanned: number;
   limited: boolean;
   cancelled: boolean;
+  nextAddress: string | null;
+};
+type MemoryRegionPage = {
+  regions: {
+    base: string;
+    sizeBytes: string;
+    state: string;
+    kind: string;
+    protection: string;
+    scannable: boolean;
+  }[];
   nextAddress: string | null;
 };
 type Observation = {
@@ -137,6 +149,7 @@ export default function LibraryLab() {
   );
   const [acknowledged, setAcknowledged] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
+  const [regionPage, setRegionPage] = useState<MemoryRegionPage | null>(null);
   const [resultValue, setResultValue] = useState("");
   const [resultQuery, setResultQuery] = useState("");
   const [comparisonReady, setComparisonReady] = useState(false);
@@ -226,6 +239,7 @@ export default function LibraryLab() {
       ) {
         setSelected("");
         setResult(null);
+        setRegionPage(null);
         setAddressFilter("");
         setResultPage(0);
         setSelectedAddress("");
@@ -326,6 +340,26 @@ export default function LibraryLab() {
     } finally {
       setBusy(false);
       setScanning(false);
+    }
+  }
+
+  async function inspectRegions(startAddress?: string) {
+    if (!process || !acknowledged) return;
+    setBusy(true);
+    try {
+      setRegionPage(
+        await invoke<MemoryRegionPage>("list_library_memory_regions", {
+          gameId: process.gameId,
+          pid: process.pid,
+          startTime: process.startTime,
+          startAddress,
+        }),
+      );
+    } catch (error) {
+      setRegionPage(null);
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -516,6 +550,7 @@ export default function LibraryLab() {
             onChange={(event) => {
               setSelected(event.target.value);
               setResult(null);
+              setRegionPage(null);
               setAddressFilter("");
               setResultPage(0);
               setSelectedAddress("");
@@ -551,10 +586,71 @@ export default function LibraryLab() {
           type="checkbox"
           checked={acknowledged}
           disabled={!process || busy}
-          onChange={(event) => setAcknowledged(event.target.checked)}
+          onChange={(event) => {
+            setAcknowledged(event.target.checked);
+            if (!event.target.checked) setRegionPage(null);
+          }}
         />
         I am inspecting an eligible single-player session.
       </label>
+      {process && acknowledged && (
+        <div className="settings-panel">
+          <div className="lab-controls">
+            <h3>Memory regions</h3>
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={() => inspectRegions()}
+            >
+              Inspect regions
+            </button>
+            {regionPage?.nextAddress && (
+              <button
+                className="button secondary"
+                disabled={busy}
+                onClick={() =>
+                  inspectRegions(regionPage.nextAddress ?? undefined)
+                }
+              >
+                Next region page
+              </button>
+            )}
+          </div>
+          <p>
+            Query-only view of up to 100 regions per page. Scannable marks
+            committed private read/write memory considered by the scanner.
+            Protection shows the Windows flag value.
+          </p>
+          {regionPage && (
+            <div className="lab-region-scroll">
+              <table className="lab-region-table">
+                <thead>
+                  <tr>
+                    <th>Base</th>
+                    <th>Bytes</th>
+                    <th>State</th>
+                    <th>Kind</th>
+                    <th>Protection</th>
+                    <th>Scan</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {regionPage.regions.map((region) => (
+                    <tr key={region.base}>
+                      <td>0x{region.base}</td>
+                      <td>{BigInt(region.sizeBytes).toLocaleString()}</td>
+                      <td>{region.state}</td>
+                      <td>{region.kind}</td>
+                      <td>{region.protection}</td>
+                      <td>{region.scannable ? "Yes" : "No"}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
       <div className="lab-controls">
         <label>
           Value type

@@ -20,8 +20,8 @@ use windows_sys::Win32::{
     System::{
         Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory},
         Memory::{
-            VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_PRIVATE, PAGE_GUARD,
-            PAGE_NOACCESS, PAGE_READWRITE,
+            VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, MEM_FREE, MEM_IMAGE, MEM_MAPPED,
+            MEM_PRIVATE, MEM_RESERVE, PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE,
         },
         Threading::{
             OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ,
@@ -33,6 +33,7 @@ use windows_sys::Win32::{
 const MAX_SANDBOX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LIBRARY_SCAN_BYTES: usize = 512 * 1024 * 1024;
 const MAX_RESULTS: usize = 1000;
+const MAX_REGION_PAGE: usize = 100;
 const MAX_REGIONS: usize = 20_000;
 const CHUNK_BYTES: usize = 64 * 1024;
 const MAX_DURATION: Duration = Duration::from_secs(12);
@@ -62,6 +63,24 @@ pub struct ScanResult {
     bytes_scanned: usize,
     limited: bool,
     cancelled: bool,
+    next_address: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRegion {
+    base: String,
+    size_bytes: String,
+    state: String,
+    kind: String,
+    protection: String,
+    scannable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryRegionPage {
+    regions: Vec<MemoryRegion>,
     next_address: Option<String>,
 }
 
@@ -287,6 +306,91 @@ pub fn list_library_processes(store: State<'_, Store>) -> Result<Vec<LibraryProc
     Ok(found)
 }
 
+fn memory_region_page_target(
+    pid: u32,
+    start_time: u64,
+    stored_path: &str,
+    start_address: usize,
+) -> Result<MemoryRegionPage, String> {
+    verify_identity(pid, start_time, Some(stored_path))?;
+    let handle = ProcessHandle::open_for_query(pid)?;
+    let started = Instant::now();
+    let mut address = start_address;
+    let mut regions = Vec::new();
+    let mut reached_end = false;
+    while regions.len() < MAX_REGION_PAGE && started.elapsed() < Duration::from_secs(2) {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: info points to writable memory and handle is owned. Querying an invalid address returns zero.
+        let size = unsafe {
+            VirtualQueryEx(
+                handle.0,
+                address as *const c_void,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if size == 0 {
+            reached_end = true;
+            break;
+        }
+        let base = info.BaseAddress as usize;
+        let next = base.saturating_add(info.RegionSize);
+        if next <= address {
+            reached_end = true;
+            break;
+        }
+        let scannable = info.State == MEM_COMMIT
+            && info.Type == MEM_PRIVATE
+            && info.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0
+            && info.Protect & PAGE_READWRITE != 0;
+        regions.push(MemoryRegion {
+            base: format!("{base:X}"),
+            size_bytes: info.RegionSize.to_string(),
+            state: match info.State {
+                MEM_COMMIT => "Committed".into(),
+                MEM_RESERVE => "Reserved".into(),
+                MEM_FREE => "Free".into(),
+                other => format!("0x{other:X}"),
+            },
+            kind: match info.Type {
+                MEM_PRIVATE => "Private".into(),
+                MEM_MAPPED => "Mapped".into(),
+                MEM_IMAGE => "Image".into(),
+                other => format!("0x{other:X}"),
+            },
+            protection: format!("0x{:X}", info.Protect),
+            scannable,
+        });
+        address = next;
+    }
+    verify_identity(pid, start_time, Some(stored_path))?;
+    let next_address = (!reached_end && !regions.is_empty()).then(|| format!("{address:X}"));
+    Ok(MemoryRegionPage {
+        regions,
+        next_address,
+    })
+}
+
+#[tauri::command]
+pub fn list_library_memory_regions(
+    store: State<'_, Store>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    start_address: Option<String>,
+) -> Result<MemoryRegionPage, String> {
+    let address = start_address
+        .as_deref()
+        .map(parse_address)
+        .transpose()?
+        .unwrap_or(0);
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    memory_region_page_target(pid, start_time, &stored_path, address)
+}
+
 #[tauri::command]
 pub fn list_sandbox_processes() -> Result<Vec<SandboxProcess>, String> {
     let system = System::new_all().map_err(|error| error.to_string())?;
@@ -308,6 +412,10 @@ pub fn list_sandbox_processes() -> Result<Vec<SandboxProcess>, String> {
 
 struct ProcessHandle(HANDLE);
 impl ProcessHandle {
+    fn open_for_query(pid: u32) -> Result<Self, String> {
+        Self::open_with_access(pid, PROCESS_QUERY_INFORMATION)
+    }
+
     fn open(pid: u32) -> Result<Self, String> {
         Self::open_with_access(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)
     }
@@ -2040,6 +2148,26 @@ mod tests {
             .unwrap()
             .process(Pid::from_u32(u32::MAX))
             .is_none());
+    }
+
+    #[test]
+    fn memory_region_page_is_bounded_and_checks_process_identity() {
+        let pid = std::process::id();
+        let system = process_identity_system(pid).unwrap();
+        let process = system.process(Pid::from_u32(pid)).unwrap();
+        let path = fs::canonicalize(process.exe().unwrap()).unwrap();
+        let path = path.to_string_lossy();
+        let page = memory_region_page_target(pid, process.start_time(), &path, 0).unwrap();
+        assert!(!page.regions.is_empty());
+        assert!(page.regions.len() <= MAX_REGION_PAGE);
+        assert!(page.regions.iter().all(|region| {
+            usize::from_str_radix(&region.base, 16).is_ok()
+                && region
+                    .size_bytes
+                    .parse::<usize>()
+                    .is_ok_and(|size| size > 0)
+        }));
+        assert!(memory_region_page_target(pid, process.start_time() + 1, &path, 0).is_err());
     }
 
     #[test]
