@@ -71,6 +71,7 @@ impl GameSaveKind {
 #[serde(rename_all = "camelCase")]
 pub struct GameSaveInfo {
     name: String,
+    display_title: Option<String>,
     size_bytes: u64,
     modified_seconds: u64,
     sha256: String,
@@ -195,6 +196,27 @@ fn read_bounded(path: &Path, kind: GameSaveKind) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn defilade_title(bytes: &[u8]) -> Option<String> {
+    if !bytes.starts_with(b"DFLSAVE1\x01\0\0\0") {
+        return None;
+    }
+    // The observed v1 header stores a Godot string named "title" before the
+    // large battle payload. Treat it as optional display metadata only.
+    const KEY: &[u8] = b"title\0\0\0\x04\0\0\0";
+    let prefix = bytes.get(..bytes.len().min(512))?;
+    let offset = prefix.windows(KEY.len()).position(|window| window == KEY)? + KEY.len();
+    let length = u32::from_le_bytes(prefix.get(offset..offset + 4)?.try_into().ok()?) as usize;
+    if !(1..=100).contains(&length) {
+        return None;
+    }
+    let title = std::str::from_utf8(prefix.get(offset + 4..offset + 4 + length)?).ok()?;
+    let title = title.trim();
+    if title.is_empty() || title.chars().any(char::is_control) {
+        return None;
+    }
+    Some(title.to_string())
+}
+
 fn digest(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -292,6 +314,11 @@ pub fn list_game_saves(game: String) -> Result<Vec<GameSaveInfo>, String> {
         };
         saves.push(GameSaveInfo {
             name,
+            display_title: if matches!(kind, GameSaveKind::Defilade) {
+                defilade_title(&bytes)
+            } else {
+                None
+            },
             size_bytes: bytes.len() as u64,
             modified_seconds: modified_seconds(&path),
             sha256: digest(&bytes),
@@ -441,6 +468,18 @@ mod tests {
         fs::write(&path, b"DFLSAVE1\x02\0\0\0payload").unwrap();
         assert!(read_bounded(&path, GameSaveKind::Defilade).is_err());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn defilade_title_is_bounded_optional_metadata() {
+        let mut bytes =
+            b"DFLSAVE1\x01\0\0\0title\0\0\0\x04\0\0\0\x10\0\0\0Bend format test".to_vec();
+        assert_eq!(
+            super::defilade_title(&bytes).as_deref(),
+            Some("Bend format test")
+        );
+        bytes[24..28].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(super::defilade_title(&bytes).is_none());
     }
 
     #[test]
