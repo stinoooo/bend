@@ -101,6 +101,8 @@ export default function LibraryLab() {
   const [acknowledged, setAcknowledged] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [resultValue, setResultValue] = useState("");
+  const [addressFilter, setAddressFilter] = useState("");
+  const [resultPage, setResultPage] = useState(0);
   const [scannedValue, setScannedValue] = useState<number | null>(null);
   const [selectedAddress, setSelectedAddress] = useState("");
   const [replacement, setReplacement] = useState("");
@@ -110,6 +112,19 @@ export default function LibraryLab() {
   const [scanning, setScanning] = useState(false);
   const process = processes.find(
     (item) => `${item.gameId}:${item.pid}:${item.startTime}` === selected,
+  );
+  const filteredAddresses = (result?.addresses ?? []).filter((address) =>
+    address
+      .toLowerCase()
+      .includes(addressFilter.trim().replace(/^0x/i, "").toLowerCase()),
+  );
+  const resultPageCount = Math.max(
+    1,
+    Math.ceil(filteredAddresses.length / 100),
+  );
+  const visibleAddresses = filteredAddresses.slice(
+    resultPage * 100,
+    (resultPage + 1) * 100,
   );
   const executableName = process?.executablePath.split(/[\\/]/).pop();
   const matchingDefinitions = trainers.flatMap((trainer) =>
@@ -151,6 +166,8 @@ export default function LibraryLab() {
       ) {
         setSelected("");
         setResult(null);
+        setAddressFilter("");
+        setResultPage(0);
         setSelectedAddress("");
         setScannedValue(null);
         setAcknowledged(false);
@@ -205,6 +222,10 @@ export default function LibraryLab() {
           : next,
       );
       setResultValue(value.trim());
+      if (!startAddress) {
+        setAddressFilter("");
+        setResultPage(0);
+      }
       setScannedValue(scanType === "i32" ? Number(value) : null);
       if ((!refine && !startAddress) || !addresses.includes(selectedAddress)) {
         setSelectedAddress("");
@@ -352,6 +373,8 @@ export default function LibraryLab() {
             onChange={(event) => {
               setSelected(event.target.value);
               setResult(null);
+              setAddressFilter("");
+              setResultPage(0);
               setSelectedAddress("");
               setScannedValue(null);
               setAcknowledged(false);
@@ -395,6 +418,8 @@ export default function LibraryLab() {
             onChange={(event) => {
               setScanType(event.target.value as ScanType);
               setResult(null);
+              setAddressFilter("");
+              setResultPage(0);
               setSelectedAddress("");
               setScannedValue(null);
             }}
@@ -466,8 +491,23 @@ export default function LibraryLab() {
             {(scanType === "f32" || scanType === "f64") &&
               " Floating-point values use exact IEEE 754 representations and may differ from rounded game displays."}
           </p>
+          <div className="lab-controls">
+            <label>
+              Filter addresses
+              <input
+                type="search"
+                placeholder="Hex address fragment"
+                value={addressFilter}
+                onChange={(event) => {
+                  setAddressFilter(event.target.value);
+                  setResultPage(0);
+                }}
+              />
+            </label>
+            <span>{filteredAddresses.length} shown after filtering</span>
+          </div>
           <div className="lab-results">
-            {result.addresses.slice(0, 100).map((address) => (
+            {visibleAddresses.map((address) => (
               <button
                 className={`lab-address ${selectedAddress === address ? "selected" : ""}`}
                 key={address}
@@ -478,8 +518,26 @@ export default function LibraryLab() {
               </button>
             ))}
           </div>
-          {result.addresses.length > 100 && (
-            <p>Showing the first 100 addresses.</p>
+          {resultPageCount > 1 && (
+            <div className="lab-controls">
+              <button
+                className="button secondary"
+                disabled={resultPage === 0}
+                onClick={() => setResultPage((page) => page - 1)}
+              >
+                Previous
+              </button>
+              <span>
+                Page {resultPage + 1} of {resultPageCount}
+              </span>
+              <button
+                className="button secondary"
+                disabled={resultPage + 1 >= resultPageCount}
+                onClick={() => setResultPage((page) => page + 1)}
+              >
+                Next
+              </button>
+            </div>
           )}
         </div>
       )}
