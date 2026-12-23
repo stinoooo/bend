@@ -30,6 +30,16 @@ type MemoryRegionPage = {
   }[];
   nextAddress: string | null;
 };
+type PointerInspection = {
+  steps: {
+    readAddress: string;
+    pointer: string;
+    offset: string;
+    nextAddress: string;
+  }[];
+  finalAddress: string;
+  value: string;
+};
 type Observation = {
   address: string;
   previous: string | null;
@@ -175,6 +185,11 @@ export default function LibraryLab({
   const [acknowledged, setAcknowledged] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [regionPage, setRegionPage] = useState<MemoryRegionPage | null>(null);
+  const [pointerBase, setPointerBase] = useState("");
+  const [pointerOffsets, setPointerOffsets] = useState("0");
+  const [pointerType, setPointerType] = useState<ScanType>("i32");
+  const [pointerInspection, setPointerInspection] =
+    useState<PointerInspection | null>(null);
   const [resultValue, setResultValue] = useState("");
   const [resultQuery, setResultQuery] = useState("");
   const [comparisonReady, setComparisonReady] = useState(false);
@@ -304,6 +319,7 @@ export default function LibraryLab({
         setUnknownAddress("");
         setUnknownRead("");
         setRegionPage(null);
+        setPointerInspection(null);
         setAddressFilter("");
         setResultPage(0);
         setSelectedAddress("");
@@ -484,6 +500,42 @@ export default function LibraryLab({
       }));
     } catch (error) {
       setObservation(null);
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function inspectPointerChain() {
+    if (!process || !acknowledged) return;
+    const baseAddress = pointerBase.trim().replace(/^0x/i, "");
+    const offsets = pointerOffsets
+      .split(",")
+      .map((item) => item.trim().replace(/^0x/i, ""));
+    if (
+      !/^[\da-fA-F]{1,16}$/.test(baseAddress) ||
+      offsets.length < 1 ||
+      offsets.length > 4 ||
+      offsets.some((item) => !/^[\da-fA-F]{1,6}$/.test(item))
+    ) {
+      toast.error("Enter a hex base address and one to four hex offsets");
+      return;
+    }
+    setBusy(true);
+    setPointerInspection(null);
+    try {
+      setPointerInspection(
+        await invoke<PointerInspection>("inspect_library_pointer_chain", {
+          gameId: process.gameId,
+          pid: process.pid,
+          startTime: process.startTime,
+          baseAddress,
+          offsets,
+          valueType: pointerType,
+          acknowledged,
+        }),
+      );
+    } catch (error) {
       toast.error(String(error));
     } finally {
       setBusy(false);
@@ -821,6 +873,7 @@ export default function LibraryLab({
               setNoteRead(null);
               setResult(null);
               setRegionPage(null);
+              setPointerInspection(null);
               setAddressFilter("");
               setResultPage(0);
               setSelectedAddress("");
@@ -858,7 +911,10 @@ export default function LibraryLab({
           disabled={!process || busy}
           onChange={(event) => {
             setAcknowledged(event.target.checked);
-            if (!event.target.checked) setRegionPage(null);
+            if (!event.target.checked) {
+              setRegionPage(null);
+              setPointerInspection(null);
+            }
           }}
         />
         I am inspecting an eligible single-player session.
@@ -917,6 +973,97 @@ export default function LibraryLab({
                   ))}
                 </tbody>
               </table>
+            </div>
+          )}
+        </div>
+      )}
+      {process && acknowledged && (
+        <div className="settings-panel">
+          <h3>Pointer chain inspection</h3>
+          <p>
+            Read a known absolute pointer address and up to four hexadecimal
+            offsets in this process session. Each step reads a 64-bit pointer,
+            then adds its offset. This only inspects memory; it does not save a
+            stable pointer or change a value.
+          </p>
+          <div className="lab-controls">
+            <label>
+              Pointer address (hex)
+              <input
+                value={pointerBase}
+                disabled={busy}
+                maxLength={18}
+                onChange={(event) => {
+                  setPointerBase(event.target.value);
+                  setPointerInspection(null);
+                }}
+                placeholder="7FF6..."
+              />
+            </label>
+            <label>
+              Offsets (hex, comma separated)
+              <input
+                value={pointerOffsets}
+                disabled={busy}
+                maxLength={40}
+                onChange={(event) => {
+                  setPointerOffsets(event.target.value);
+                  setPointerInspection(null);
+                }}
+                placeholder="0, 20"
+              />
+            </label>
+            <label>
+              Final value type
+              <select
+                value={pointerType}
+                disabled={busy}
+                onChange={(event) => {
+                  setPointerType(event.target.value as ScanType);
+                  setPointerInspection(null);
+                }}
+              >
+                {numericScanTypes.map((type) => (
+                  <option value={type} key={type}>
+                    {scanLabels[type]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              className="button secondary"
+              disabled={busy || !pointerBase.trim()}
+              onClick={inspectPointerChain}
+            >
+              Inspect chain
+            </button>
+          </div>
+          {pointerInspection && (
+            <div className="lab-region-scroll">
+              <table className="lab-region-table">
+                <thead>
+                  <tr>
+                    <th>Read pointer at</th>
+                    <th>Pointer</th>
+                    <th>Offset</th>
+                    <th>Next address</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pointerInspection.steps.map((step) => (
+                    <tr key={step.readAddress}>
+                      <td>0x{step.readAddress}</td>
+                      <td>0x{step.pointer}</td>
+                      <td>0x{step.offset}</td>
+                      <td>0x{step.nextAddress}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              <p>
+                Final address 0x{pointerInspection.finalAddress} ·{" "}
+                {scanLabels[pointerType]}: {pointerInspection.value}
+              </p>
             </div>
           )}
         </div>

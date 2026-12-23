@@ -546,6 +546,7 @@ pub fn run() {
             lab::refine_library_typed,
             lab::refine_library_relative,
             lab::read_library_scan_value,
+            lab::inspect_library_pointer_chain,
             lab::current_library_adjustment,
             lab::apply_library_value,
             lab::restore_library_value,
