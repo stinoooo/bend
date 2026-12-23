@@ -17,7 +17,7 @@ type ScanResult = {
   cancelled: boolean;
   nextAddress: string | null;
 };
-type ScanType = "u8" | "i16" | "i32" | "i64" | "f32" | "f64";
+type ScanType = "u8" | "i16" | "i32" | "i64" | "f32" | "f64" | "utf8" | "hex";
 const scanLabels: Record<ScanType, string> = {
   u8: "Byte (unsigned)",
   i16: "Signed 16-bit integer",
@@ -25,11 +25,23 @@ const scanLabels: Record<ScanType, string> = {
   i64: "Signed 64-bit integer",
   f32: "32-bit float",
   f64: "64-bit double",
+  utf8: "UTF-8 text",
+  hex: "Hex bytes",
 };
 
 function validScanValue(type: ScanType, raw: string): boolean {
   const value = raw.trim();
   if (!value) return false;
+  if (type === "utf8") return new TextEncoder().encode(value).length <= 64;
+  if (type === "hex") {
+    const compact = value.replace(/\s/g, "");
+    return (
+      compact.length >= 2 &&
+      compact.length <= 128 &&
+      compact.length % 2 === 0 &&
+      /^[\da-fA-F]+$/.test(compact)
+    );
+  }
   if (type === "f32" || type === "f64") {
     if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(value)) {
       return false;
@@ -399,7 +411,10 @@ export default function LibraryLab() {
           Exact {scanLabels[scanType].toLowerCase()}
           <input
             type="text"
-            inputMode="decimal"
+            inputMode={
+              scanType === "utf8" || scanType === "hex" ? "text" : "decimal"
+            }
+            placeholder={scanType === "hex" ? "DE AD BE EF" : undefined}
             value={value}
             disabled={busy}
             onChange={(event) => setValue(event.target.value)}
@@ -447,8 +462,9 @@ export default function LibraryLab() {
             {result.limited &&
               " A per-scan resource limit was reached; more matches may exist."}{" "}
             Addresses are temporary and can change after a restart or load.
-            {scanType !== "i32" &&
-              " Results for this type are read-only. Floating-point values use exact IEEE 754 representations and may differ from rounded game displays."}
+            {scanType !== "i32" && " Results for this type are read-only."}
+            {(scanType === "f32" || scanType === "f64") &&
+              " Floating-point values use exact IEEE 754 representations and may differ from rounded game displays."}
           </p>
           <div className="lab-results">
             {result.addresses.slice(0, 100).map((address) => (
