@@ -87,6 +87,23 @@ pub struct MemoryRegionPage {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct PointerStep {
+    read_address: String,
+    pointer: String,
+    offset: String,
+    next_address: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointerInspection {
+    steps: Vec<PointerStep>,
+    final_address: String,
+    value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LibraryAddressNote {
     id: i64,
     game_id: i64,
@@ -1733,6 +1750,100 @@ pub fn read_library_scan_value(
     )
 }
 
+fn pointer_offsets(raw: &[String]) -> Result<Vec<usize>, String> {
+    if raw.is_empty() || raw.len() > 4 {
+        return Err("Enter one to four pointer offsets".into());
+    }
+    raw.iter()
+        .map(|offset| {
+            let value = parse_address(offset)?;
+            if value > 0x100000 {
+                return Err("Pointer offsets must be at most 0x100000".into());
+            }
+            Ok(value)
+        })
+        .collect()
+}
+
+fn resolve_pointer_chain<F>(
+    base: usize,
+    offsets: &[usize],
+    mut read_pointer: F,
+) -> Result<(usize, Vec<PointerStep>), String>
+where
+    F: FnMut(usize) -> Result<usize, String>,
+{
+    let mut address = base;
+    let mut steps = Vec::with_capacity(offsets.len());
+    for &offset in offsets {
+        let pointer = read_pointer(address)?;
+        if pointer == 0 {
+            return Err("The pointer chain contains a null pointer".into());
+        }
+        let next = pointer
+            .checked_add(offset)
+            .ok_or("The pointer offset exceeds the address space")?;
+        steps.push(PointerStep {
+            read_address: format!("{address:X}"),
+            pointer: format!("{pointer:X}"),
+            offset: format!("{offset:X}"),
+            next_address: format!("{next:X}"),
+        });
+        address = next;
+    }
+    Ok((address, steps))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn inspect_library_pointer_chain(
+    store: State<'_, Store>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    base_address: String,
+    offsets: Vec<String>,
+    value_type: String,
+    acknowledged: bool,
+) -> Result<PointerInspection, String> {
+    if !acknowledged {
+        return Err("Confirm this is an eligible single-player session".into());
+    }
+    let base = parse_address(&base_address)?;
+    let offsets = pointer_offsets(&offsets)?;
+    let width = match value_type.as_str() {
+        "u8" => 1,
+        "i16" => 2,
+        "i32" | "f32" => 4,
+        "i64" | "f64" => 8,
+        _ => return Err("Choose a numeric value type for pointer inspection".into()),
+    };
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    registered_process(pid, start_time, &stored_path)?;
+    verify_identity(pid, start_time, Some(&stored_path))?;
+    let handle = ProcessHandle::open(pid)?;
+    let (address, steps) = resolve_pointer_chain(base, &offsets, |at| {
+        let mut bytes = [0u8; 8];
+        if handle.read(at, &mut bytes) != bytes.len() {
+            return Err(format!("Pointer at 0x{at:X} is no longer readable"));
+        }
+        Ok(usize::from_le_bytes(bytes))
+    })?;
+    let mut bytes = vec![0u8; width];
+    if handle.read(address, &mut bytes) != width {
+        return Err("The final pointer address is no longer readable".into());
+    }
+    verify_identity(pid, start_time, Some(&stored_path))?;
+    Ok(PointerInspection {
+        steps,
+        final_address: format!("{address:X}"),
+        value: display_observed_value(&value_type, &bytes)?,
+    })
+}
+
 fn valid_note_text(value: &str, max_chars: usize) -> bool {
     !value.is_empty()
         && value == value.trim()
@@ -2431,6 +2542,39 @@ pub fn restore_all_adjustments(
 mod tests {
     use super::*;
 
+    #[test]
+    fn pointer_chain_follows_each_read_before_adding_offset() {
+        let (address, steps) = super::resolve_pointer_chain(0x1000, &[0x20, 0x8], |at| match at {
+            0x1000 => Ok(0x2000),
+            0x2020 => Ok(0x3000),
+            _ => Err("Unexpected pointer read".into()),
+        })
+        .unwrap();
+        assert_eq!(address, 0x3008);
+        assert_eq!(steps[0].next_address, "2020");
+        assert_eq!(steps[1].read_address, "2020");
+        assert!(super::resolve_pointer_chain(0, &[1], |_| Ok(usize::MAX)).is_err());
+        assert!(super::pointer_offsets(&["100001".into()]).is_err());
+    }
+
+    #[test]
+    fn pointer_chain_reads_live_process_memory_without_writing() {
+        let value = Box::new(439_041_101i32);
+        let value_address = (&*value as *const i32) as usize;
+        let pointer = Box::new(value_address);
+        let pointer_address = (&*pointer as *const usize) as usize;
+        let handle = super::ProcessHandle::open(std::process::id()).unwrap();
+        let (resolved, _) = super::resolve_pointer_chain(pointer_address, &[0], |at| {
+            let mut bytes = [0u8; 8];
+            if handle.read(at, &mut bytes) != bytes.len() {
+                return Err("Pointer read failed".into());
+            }
+            Ok(usize::from_le_bytes(bytes))
+        })
+        .unwrap();
+        assert_eq!(resolved, value_address);
+        assert_eq!(handle.read_i32(resolved).unwrap(), *value);
+    }
     #[test]
     fn address_note_text_rejects_control_characters_and_long_labels() {
         assert!(valid_note_text("Gold candidate", 100));
