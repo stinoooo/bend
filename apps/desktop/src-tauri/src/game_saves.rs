@@ -14,6 +14,7 @@ const MAX_SAVE_BYTES: u64 = 128 * 1024 * 1024;
 #[derive(Clone, Copy)]
 enum GameSaveKind {
     BloodOfRome,
+    Defilade,
     Norland,
 }
 
@@ -21,31 +22,38 @@ impl GameSaveKind {
     fn parse(value: &str) -> Result<Self, String> {
         match value {
             "blood-of-rome" => Ok(Self::BloodOfRome),
+            "defilade" => Ok(Self::Defilade),
             "norland" => Ok(Self::Norland),
-            _ => Err("Save vault is available for Blood of Rome and Norland".into()),
+            _ => Err("Save vault is available for Blood of Rome, Defilade, and Norland".into()),
         }
     }
 
     fn key(self) -> &'static str {
         match self {
             Self::BloodOfRome => "blood-of-rome",
+            Self::Defilade => "defilade",
             Self::Norland => "norland",
         }
     }
 
     fn directory(self) -> Result<PathBuf, String> {
-        let local = std::env::var_os("LOCALAPPDATA").ok_or("Local AppData was not found")?;
-        let relative = match self {
-            Self::BloodOfRome => Path::new("BloodofRome/Saved/SaveGames"),
-            Self::Norland => Path::new("Strategy/saves"),
+        let (root, relative) = match self {
+            Self::BloodOfRome => ("LOCALAPPDATA", Path::new("BloodofRome/Saved/SaveGames")),
+            Self::Defilade => (
+                "APPDATA",
+                Path::new("Godot/app_userdata/Defilade/campaigns"),
+            ),
+            Self::Norland => ("LOCALAPPDATA", Path::new("Strategy/saves")),
         };
-        let path = PathBuf::from(local).join(relative);
+        let root = std::env::var_os(root).ok_or("AppData was not found")?;
+        let path = PathBuf::from(root).join(relative);
         fs::canonicalize(path).map_err(|_| "No local saves were found for this game".into())
     }
 
     fn extension(self) -> &'static str {
         match self {
             Self::BloodOfRome => "sav",
+            Self::Defilade => "json",
             Self::Norland => "norland",
         }
     }
@@ -53,6 +61,7 @@ impl GameSaveKind {
     fn process_name(self) -> &'static str {
         match self {
             Self::BloodOfRome => "BloodOfRome-Win64-Shipping.exe",
+            Self::Defilade => "Defilade.exe",
             Self::Norland => "Norland.exe",
         }
     }
@@ -96,12 +105,19 @@ fn safe_name<'a>(name: &'a str, extension: &str) -> Result<&'a str, String> {
 
 fn source(kind: GameSaveKind, name: &str) -> Result<PathBuf, String> {
     let name = safe_name(name, kind.extension())?;
+    if !allowed_source_name(kind, name) {
+        return Err("Only observed Defilade campaign saves are supported".into());
+    }
     let root = kind.directory()?;
     let path = fs::canonicalize(root.join(name)).map_err(|_| "Save was not found".to_string())?;
     if path.parent() != Some(root.as_path()) || !path.is_file() {
         return Err("Save is outside the expected game directory".into());
     }
     Ok(path)
+}
+
+fn allowed_source_name(kind: GameSaveKind, name: &str) -> bool {
+    !matches!(kind, GameSaveKind::Defilade) || matches!(name, "front.json" | "defend.json")
 }
 
 fn modified_seconds(path: &Path) -> u64 {
@@ -113,17 +129,22 @@ fn modified_seconds(path: &Path) -> u64 {
 }
 
 fn read_bounded(path: &Path, kind: GameSaveKind) -> Result<Vec<u8>, String> {
+    let limit = if matches!(kind, GameSaveKind::Defilade) {
+        8 * 1024 * 1024
+    } else {
+        MAX_SAVE_BYTES
+    };
     let file = File::open(path).map_err(|error| error.to_string())?;
     let size = file.metadata().map_err(|error| error.to_string())?.len();
-    if size == 0 || size > MAX_SAVE_BYTES {
-        return Err("Save is empty or exceeds the 128 MB limit".into());
+    if size == 0 || size > limit {
+        return Err("Save is empty or exceeds the supported size limit".into());
     }
     let mut bytes = Vec::with_capacity(size as usize);
-    file.take(MAX_SAVE_BYTES + 1)
+    file.take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(|error| error.to_string())?;
-    if bytes.len() as u64 > MAX_SAVE_BYTES {
-        return Err("Save exceeds the 128 MB limit".into());
+    if bytes.len() as u64 > limit {
+        return Err("Save exceeds the supported size limit".into());
     }
     if matches!(kind, GameSaveKind::BloodOfRome) && !bytes.starts_with(b"GVAS") {
         return Err("This is not a recognized Blood of Rome GVAS save".into());
@@ -142,6 +163,23 @@ fn read_bounded(path: &Path, kind: GameSaveKind) -> Result<Vec<u8>, String> {
                     .all(|byte| byte.is_ascii_digit() || byte == b'.')
         }) {
             return Err("This is not a recognized Norland save".into());
+        }
+    }
+    if matches!(kind, GameSaveKind::Defilade) {
+        let document: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|_| "This is not a recognized Defilade campaign save")?;
+        if document.get("version").and_then(serde_json::Value::as_u64) != Some(2)
+            || !document
+                .get("war")
+                .is_some_and(serde_json::Value::is_object)
+            || !document
+                .get("settings")
+                .is_some_and(serde_json::Value::is_object)
+            || !document
+                .get("battle")
+                .is_some_and(serde_json::Value::is_number)
+        {
+            return Err("This is not an observed version 2 Defilade campaign save".into());
         }
     }
     Ok(bytes)
@@ -225,6 +263,7 @@ pub fn list_game_saves(game: String) -> Result<Vec<GameSaveInfo>, String> {
             sha256: digest(&bytes),
             format: match kind {
                 GameSaveKind::BloodOfRome => "Unreal GVAS (binary)",
+                GameSaveKind::Defilade => "Defilade campaign v2 (JSON)",
                 GameSaveKind::Norland => "Norland (binary)",
             },
         });
@@ -350,6 +389,29 @@ mod tests {
         assert!(safe_name("../slot.sav", "sav").is_err());
         assert!(safe_name("C:slot.sav", "sav").is_err());
         assert!(safe_name("slot.exe", "sav").is_err());
+        assert!(allowed_source_name(GameSaveKind::Defilade, "front.json"));
+        assert!(!allowed_source_name(
+            GameSaveKind::Defilade,
+            "settings.json"
+        ));
+    }
+
+    #[test]
+    fn defilade_campaign_format_requires_observed_schema() {
+        let path = std::env::temp_dir().join(format!("bend-defilade-{}.json", std::process::id()));
+        fs::write(
+            &path,
+            br#"{"version":2,"war":{},"settings":{},"battle":60}"#,
+        )
+        .unwrap();
+        assert!(read_bounded(&path, GameSaveKind::Defilade).is_ok());
+        fs::write(
+            &path,
+            br#"{"version":3,"war":{},"settings":{},"battle":60}"#,
+        )
+        .unwrap();
+        assert!(read_bounded(&path, GameSaveKind::Defilade).is_err());
+        fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -26,7 +26,9 @@ Bend discovers Blood of Rome `.sav` files in `%LOCALAPPDATA%\BloodofRome\Saved\S
 
 For these two games, the Save editor can create named byte-for-byte snapshots under Bend's local application data and restore a selected snapshot after checking the current save hash. It creates an automatic snapshot of the current file before restore and refuses restore while the associated game process is running. These binary formats are not yet decoded for structured editing. Cloud synchronization may propagate or overwrite a restored save.
 
-Defilade's local save path and format have not been verified. Bend does not offer a save adapter for it yet.
+On 23 December, the local Defilade Steam manifest reported build `27568766` and its executable SHA-256 was `96223DC08AC47C3BD19D0280850367D154B851689913CEE82DB9A189B58B2674`. These differ from the earlier observed build and hash. Neither fingerprint is a verified trainer integration.
+
+Defilade stores campaign files under `%APPDATA%\Godot\app_userdata\Defilade\campaigns`. The observed `front.json` and `defend.json` files are UTF-8 JSON with a version 2 game-state schema; both include `war`, `settings`, and `battle` fields. Bend's save vault supports byte-for-byte snapshots and guarded restore of only those two names and that observed schema. It does not interpret or change campaign fields. Restore requires the game process to be closed. This path and schema were verified from local files, but restoring a Defilade snapshot has not been tested in-game.
 
 ### Norland save layout observation — 23 December
 

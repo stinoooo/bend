@@ -4,7 +4,7 @@ import { BookmarkPlus, RefreshCw, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import "./SandboxSaveEditor.css";
 
-type Game = "blood-of-rome" | "norland";
+type Game = "blood-of-rome" | "defilade" | "norland";
 type SaveInfo = {
   name: string;
   sizeBytes: number;
@@ -130,10 +130,10 @@ export default function GameSaveVault() {
     <div className="settings-panel">
       <h2>Game save vault</h2>
       <p>
-        Discover and back up local saves for Blood of Rome and Norland. These
-        binary formats are preserved byte for byte; structured editing is not
-        available yet. Restoring is persistent, and cloud sync may copy or
-        overwrite the result.
+        Discover and back up local saves for Blood of Rome, Defilade, and
+        Norland. Saves are preserved byte for byte; structured editing is not
+        available for these formats yet. Restoring is persistent, and cloud sync
+        may copy or overwrite the result.
       </p>
       <div className="save-open">
         <select
@@ -149,6 +149,7 @@ export default function GameSaveVault() {
           }}
         >
           <option value="blood-of-rome">Blood of Rome</option>
+          <option value="defilade">Defilade</option>
           <option value="norland">Norland</option>
         </select>
         <button
