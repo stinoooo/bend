@@ -516,6 +516,7 @@ pub fn run() {
             app.manage(Store(Mutex::new(connection)));
             app.manage(lab::ScanControl::default());
             app.manage(lab::NumericScanState::default());
+            app.manage(lab::UnknownScanState::default());
             app.manage(lab::AdjustmentState::default());
             app.manage(lab::LibraryAdjustmentState::default());
             Ok(())
@@ -530,6 +531,9 @@ pub fn run() {
             lab::scan_library_exact,
             lab::scan_library_float,
             lab::scan_library_typed,
+            lab::scan_library_unknown,
+            lab::refine_library_unknown,
+            lab::refine_library_unknown_exact,
             lab::cancel_sandbox_scan,
             lab::cancel_lab_scan,
             lab::current_sandbox_adjustment,

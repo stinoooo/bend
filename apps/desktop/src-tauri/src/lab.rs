@@ -32,6 +32,7 @@ use windows_sys::Win32::{
 
 const MAX_SANDBOX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LIBRARY_SCAN_BYTES: usize = 512 * 1024 * 1024;
+const MAX_UNKNOWN_SCAN_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RESULTS: usize = 1000;
 const MAX_REGION_PAGE: usize = 100;
 const MAX_REGIONS: usize = 20_000;
@@ -120,6 +121,37 @@ struct SnapshotEntry {
 
 #[derive(Default)]
 pub struct NumericScanState(Mutex<Option<NumericScanSnapshot>>);
+
+#[derive(Clone, PartialEq, Eq)]
+struct UnknownSegment {
+    base: usize,
+    bytes: Vec<u8>,
+    candidates: Vec<bool>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct UnknownSnapshot {
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    executable_path: String,
+    value_type: String,
+    segments: Vec<UnknownSegment>,
+}
+
+#[derive(Default)]
+pub struct UnknownScanState(Mutex<Option<UnknownSnapshot>>);
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownScanResult {
+    addresses: Vec<String>,
+    candidate_count: usize,
+    bytes_scanned: usize,
+    limited: bool,
+    cancelled: bool,
+    next_address: Option<String>,
+}
 
 impl NumericScanSnapshot {
     fn same_scan(&self, other: &Self) -> bool {
@@ -1182,6 +1214,416 @@ fn relative_match(
         RelativeScanMode::Decreased => order == Some(std::cmp::Ordering::Less),
         _ => unreachable!(),
     })
+}
+
+fn capture_unknown_target(
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    stored_path: String,
+    value_type: String,
+    start_address: usize,
+    cancel: &AtomicBool,
+) -> Result<(UnknownSnapshot, UnknownScanResult), String> {
+    let width = numeric_width(&value_type).ok_or("Unknown scans require a numeric value type")?;
+    let identity = verify_identity(pid, start_time, Some(&stored_path))?;
+    let handle = ProcessHandle::open(pid)?;
+    let started = Instant::now();
+    let mut address = start_address;
+    let mut bytes_scanned = 0usize;
+    let mut candidate_count = 0usize;
+    let mut regions = 0usize;
+    let mut segments = Vec::new();
+    let mut next_address = None;
+    while regions < MAX_REGIONS
+        && bytes_scanned < MAX_UNKNOWN_SCAN_BYTES
+        && started.elapsed() <= MAX_DURATION
+        && !cancel.load(Ordering::Relaxed)
+    {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: info points to writable memory and handle is owned. Querying an invalid address returns zero.
+        let size = unsafe {
+            VirtualQueryEx(
+                handle.0,
+                address as *const c_void,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if size == 0 {
+            break;
+        }
+        regions += 1;
+        let base = info.BaseAddress as usize;
+        let next = base.saturating_add(info.RegionSize);
+        if next <= address {
+            break;
+        }
+        let region_start = address;
+        address = next;
+        if info.State != MEM_COMMIT
+            || info.Type != MEM_PRIVATE
+            || info.Protect & (PAGE_GUARD | PAGE_NOACCESS) != 0
+            || info.Protect & PAGE_READWRITE == 0
+        {
+            continue;
+        }
+        let mut offset = region_start.saturating_sub(base);
+        let misalignment = (base + offset) % width;
+        if misalignment != 0 {
+            offset = offset.saturating_add(width - misalignment);
+        }
+        while offset < info.RegionSize
+            && bytes_scanned < MAX_UNKNOWN_SCAN_BYTES
+            && started.elapsed() <= MAX_DURATION
+            && !cancel.load(Ordering::Relaxed)
+        {
+            let count = CHUNK_BYTES
+                .min(info.RegionSize - offset)
+                .min(MAX_UNKNOWN_SCAN_BYTES - bytes_scanned);
+            let mut buffer = vec![0u8; count];
+            let actual = handle.read(base + offset, &mut buffer);
+            if actual > 0 {
+                buffer.truncate(actual);
+                let mut candidates = vec![false; actual];
+                for (index, candidate) in candidates
+                    .iter_mut()
+                    .enumerate()
+                    .take(actual.saturating_sub(width - 1))
+                {
+                    if (base + offset + index).is_multiple_of(width) {
+                        *candidate = true;
+                        candidate_count += 1;
+                    }
+                }
+                segments.push(UnknownSegment {
+                    base: base + offset,
+                    bytes: buffer,
+                    candidates,
+                });
+                bytes_scanned += actual;
+            }
+            offset += count;
+        }
+        if offset < info.RegionSize {
+            next_address = Some(format!("{:X}", base + offset));
+            break;
+        }
+    }
+    if verify_identity(pid, start_time, Some(&stored_path))? != identity {
+        return Err("The selected process changed during scanning".into());
+    }
+    let limited = next_address.is_some()
+        || regions >= MAX_REGIONS
+        || bytes_scanned >= MAX_UNKNOWN_SCAN_BYTES
+        || started.elapsed() > MAX_DURATION;
+    if limited && next_address.is_none() && !cancel.load(Ordering::Relaxed) {
+        next_address = Some(format!("{address:X}"));
+    }
+    let snapshot = UnknownSnapshot {
+        game_id,
+        pid,
+        start_time,
+        executable_path: stored_path,
+        value_type,
+        segments,
+    };
+    let result = UnknownScanResult {
+        addresses: Vec::new(),
+        candidate_count,
+        bytes_scanned,
+        limited,
+        cancelled: cancel.load(Ordering::Relaxed),
+        next_address,
+    };
+    Ok((snapshot, result))
+}
+
+fn refine_unknown_target(
+    mut snapshot: UnknownSnapshot,
+    mode: Option<RelativeScanMode>,
+    exact: Option<&[u8]>,
+    cancel: &AtomicBool,
+) -> Result<(UnknownSnapshot, UnknownScanResult), String> {
+    let identity = verify_identity(
+        snapshot.pid,
+        snapshot.start_time,
+        Some(&snapshot.executable_path),
+    )?;
+    let handle = ProcessHandle::open(snapshot.pid)?;
+    let width =
+        numeric_width(&snapshot.value_type).ok_or("Unknown scans require a numeric value type")?;
+    if mode.is_some() == exact.is_some() || exact.is_some_and(|bytes| bytes.len() != width) {
+        return Err("Choose one valid unknown-scan refinement".into());
+    }
+    let started = Instant::now();
+    let mut addresses = Vec::new();
+    let mut candidate_count = 0usize;
+    let mut bytes_scanned = 0usize;
+    for segment in &mut snapshot.segments {
+        if cancel.load(Ordering::Relaxed) || started.elapsed() > MAX_DURATION {
+            break;
+        }
+        let mut current = vec![0u8; segment.bytes.len()];
+        let actual = handle.read(segment.base, &mut current);
+        bytes_scanned += actual;
+        for index in 0..segment.candidates.len() {
+            if !segment.candidates[index] {
+                continue;
+            }
+            let end = index + width;
+            let matches = if end > actual {
+                false
+            } else if let Some(exact) = exact {
+                &current[index..end] == exact
+            } else {
+                relative_match(
+                    &snapshot.value_type,
+                    mode.ok_or("Missing comparison mode")?,
+                    &segment.bytes[index..end],
+                    &current[index..end],
+                )?
+            };
+            if !matches {
+                segment.candidates[index] = false;
+                continue;
+            }
+            segment.bytes[index..end].copy_from_slice(&current[index..end]);
+            candidate_count += 1;
+            if addresses.len() < MAX_RESULTS {
+                addresses.push(format!("{:X}", segment.base + index));
+            }
+        }
+    }
+    if verify_identity(
+        snapshot.pid,
+        snapshot.start_time,
+        Some(&snapshot.executable_path),
+    )? != identity
+    {
+        return Err("The selected process changed during refinement".into());
+    }
+    if cancel.load(Ordering::Relaxed) || started.elapsed() > MAX_DURATION {
+        return Err("Comparison stopped; the previous baseline was kept".into());
+    }
+    let result = UnknownScanResult {
+        addresses,
+        candidate_count,
+        bytes_scanned,
+        limited: candidate_count > MAX_RESULTS,
+        cancelled: false,
+        next_address: None,
+    };
+    Ok((snapshot, result))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command arguments match the flat invoke payload.
+pub async fn scan_library_unknown(
+    store: State<'_, Store>,
+    control: State<'_, ScanControl>,
+    state: State<'_, UnknownScanState>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value_type: String,
+    start_address: Option<String>,
+) -> Result<UnknownScanResult, String> {
+    numeric_width(&value_type).ok_or("Unknown scans require a numeric value type")?;
+    let start_address = start_address
+        .as_deref()
+        .map(parse_address)
+        .transpose()?
+        .unwrap_or(0);
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    registered_process(pid, start_time, &stored_path)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        capture_unknown_target(
+            game_id,
+            pid,
+            start_time,
+            stored_path,
+            value_type,
+            start_address,
+            &cancel,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    let (snapshot, result) = outcome??;
+    if !result.cancelled {
+        *state
+            .0
+            .lock()
+            .map_err(|_| "Unknown scan history is unavailable")? = Some(snapshot);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command arguments match the flat invoke payload.
+pub async fn refine_library_unknown(
+    store: State<'_, Store>,
+    control: State<'_, ScanControl>,
+    state: State<'_, UnknownScanState>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value_type: String,
+    mode: RelativeScanMode,
+) -> Result<UnknownScanResult, String> {
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    registered_process(pid, start_time, &stored_path)?;
+    let snapshot = state
+        .0
+        .lock()
+        .map_err(|_| "Unknown scan history is unavailable")?
+        .clone()
+        .ok_or("Start an unknown-initial scan first")?;
+    if snapshot.game_id != game_id
+        || snapshot.pid != pid
+        || snapshot.start_time != start_time
+        || snapshot.executable_path != stored_path
+        || snapshot.value_type != value_type
+    {
+        return Err("The unknown scan belongs to a different process or value type".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let original = snapshot.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        refine_unknown_target(snapshot, Some(mode), None, &cancel)
+    })
+    .await
+    .map_err(|error| error.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    let (updated, result) = outcome??;
+    let mut active = state
+        .0
+        .lock()
+        .map_err(|_| "Unknown scan history is unavailable")?;
+    if active.as_ref() != Some(&original) {
+        return Err("The unknown scan changed during refinement".into());
+    }
+    *active = Some(updated);
+    Ok(result)
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn refine_library_unknown_exact(
+    store: State<'_, Store>,
+    control: State<'_, ScanControl>,
+    state: State<'_, UnknownScanState>,
+    numeric_state: State<'_, NumericScanState>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value_type: String,
+    value: String,
+) -> Result<UnknownScanResult, String> {
+    let bytes = typed_value_bytes(&value_type, &value)?;
+    if numeric_width(&value_type) != Some(bytes.len()) {
+        return Err("Exact unknown-scan refinement requires a numeric value".into());
+    }
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    registered_process(pid, start_time, &stored_path)?;
+    let snapshot = state
+        .0
+        .lock()
+        .map_err(|_| "Unknown scan history is unavailable")?
+        .clone()
+        .ok_or("Start an unknown-initial scan first")?;
+    if snapshot.game_id != game_id
+        || snapshot.pid != pid
+        || snapshot.start_time != start_time
+        || snapshot.executable_path != stored_path
+        || snapshot.value_type != value_type
+    {
+        return Err("The unknown scan belongs to a different process or value type".into());
+    }
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let original = snapshot.clone();
+    let expected = bytes.clone();
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        refine_unknown_target(snapshot, None, Some(&expected), &cancel)
+    })
+    .await
+    .map_err(|error| error.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    let (updated, result) = outcome??;
+    let mut active = state
+        .0
+        .lock()
+        .map_err(|_| "Unknown scan history is unavailable")?;
+    if active.as_ref() != Some(&original) {
+        return Err("The unknown scan changed during refinement".into());
+    }
+    *active = Some(updated);
+    let mut numeric = NumericScanSnapshot {
+        game_id,
+        pid,
+        start_time,
+        executable_path: stored_path,
+        value_type,
+        scan_bytes: bytes,
+        entries: Vec::new(),
+    };
+    numeric.extend_exact_results(&result.addresses);
+    *numeric_state
+        .0
+        .lock()
+        .map_err(|_| "Scan history is unavailable")? = Some(numeric);
+    Ok(result)
 }
 
 fn refine_relative_target(
@@ -2284,6 +2726,49 @@ mod tests {
         let mut bytes = [0u8; 4];
         assert_eq!(handle.read((&*value as *const i32) as usize, &mut bytes), 4);
         assert_eq!(i32::from_le_bytes(bytes), *value);
+    }
+
+    #[test]
+    fn unknown_scan_refines_a_live_numeric_candidate() {
+        let mut value = Box::new(439_041_101_i32);
+        let address = (&*value as *const i32) as usize;
+        let system = System::new_all().unwrap();
+        let process = system.process(Pid::from_u32(std::process::id())).unwrap();
+        let path = fs::canonicalize(process.exe().unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let snapshot = UnknownSnapshot {
+            game_id: 1,
+            pid: std::process::id(),
+            start_time: process.start_time(),
+            executable_path: path,
+            value_type: "i32".into(),
+            segments: vec![UnknownSegment {
+                base: address,
+                bytes: value.to_le_bytes().to_vec(),
+                candidates: vec![true, false, false, false],
+            }],
+        };
+        let cancel = AtomicBool::new(false);
+        let (snapshot, unchanged) =
+            refine_unknown_target(snapshot, Some(RelativeScanMode::Unchanged), None, &cancel)
+                .unwrap();
+        assert_eq!(unchanged.candidate_count, 1);
+        assert_eq!(unchanged.addresses, [format!("{address:X}")]);
+        *value += 1;
+        let (snapshot, increased) =
+            refine_unknown_target(snapshot, Some(RelativeScanMode::Increased), None, &cancel)
+                .unwrap();
+        assert_eq!(increased.candidate_count, 1);
+        let (_, exact) = refine_unknown_target(
+            snapshot,
+            None,
+            Some(&439_041_102_i32.to_le_bytes()),
+            &cancel,
+        )
+        .unwrap();
+        assert_eq!(exact.candidate_count, 1);
     }
 
     #[test]
