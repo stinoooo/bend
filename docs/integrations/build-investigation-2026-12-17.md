@@ -14,7 +14,7 @@ During this investigation, Defilade's local Steam manifest advanced from build `
 
 Norland was launched and an existing save was loaded to inspect the UI. No stable value address, pointer path, pattern, or per-build trainer has been verified for any of the three games. Existing user saves must be preserved while testing.
 
-On 18 December, a byte-for-byte disposable copy of that save was loaded. The game displayed 852,709 gold. A 64 MiB integer scan found no matches and reached its resource limit. A 512 MiB scan found one aligned candidate. Bend changed that candidate to 852,710 and verified the memory write, but the game's displayed gold remained 852,709. Bend then restored the original bytes and the disposable save was removed after confirming it still matched the original SHA-256. This candidate is not a verified gold value and must not be used in a trainer.
+On 18 December, a byte-for-byte disposable copy of that save was loaded. The game displayed 852,709 gold. A 64 MiB integer scan found no matches and reached its resource limit. A 512 MiB scan found one aligned candidate. Bend changed that candidate to 852,710 and verified the memory write, but the game's displayed gold remained 852,709. Bend then restored the original bytes. After a game restart, a continued 512 MiB scan found another candidate; Bend verified a temporary write to it, but no gold transaction was observed before the process exited. The disposable save was removed after confirming it still matched the original SHA-256. An unchanged display alone does not establish whether the underlying amount changed; both candidates remain unverified and must not be used in a trainer.
 
 ## Local save vault
 
@@ -26,7 +26,7 @@ Defilade's local save path and format have not been verified. Bend does not offe
 
 ## Verification needed for each trainer
 
-Bend Lab can inspect exact 32-bit integer and floating-point values in a registered running game. Float results are read-only and use exact IEEE 754 representation; rounded in-game displays may not correspond to the same bytes. This expands investigation coverage but does not validate any trainer for these games.
+Bend Lab can inspect exact byte, signed 16-bit, signed 32-bit, signed 64-bit, 32-bit float, and 64-bit double values in a registered running game. Scans can continue from their resource-limited cursor. Only signed 32-bit results can be adjusted; other types are read-only. Floating-point scans use exact IEEE 754 representation; rounded in-game displays may not correspond to the same bytes. This expands investigation coverage but does not validate any trainer for these games.
 
 1. Reproduce a clearly identified single-player game state using a disposable save or test profile.
 2. Record the exact executable fingerprint and in-game version before scanning.

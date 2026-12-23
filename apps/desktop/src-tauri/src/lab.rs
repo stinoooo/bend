@@ -1,7 +1,7 @@
 //! Bounded Windows memory investigation and verified manual adjustments.
 use crate::{lock, Store};
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::{
     ffi::c_void,
     fs,
@@ -62,6 +62,7 @@ pub struct ScanResult {
     bytes_scanned: usize,
     limited: bool,
     cancelled: bool,
+    next_address: Option<String>,
 }
 
 #[derive(Default)]
@@ -387,6 +388,17 @@ fn scan_pattern_target(
     cancel: &AtomicBool,
     stored_path: Option<&str>,
 ) -> Result<ScanResult, String> {
+    scan_pattern_target_from(pid, start_time, needle, cancel, stored_path, 0)
+}
+
+fn scan_pattern_target_from(
+    pid: u32,
+    start_time: u64,
+    needle: &[u8],
+    cancel: &AtomicBool,
+    stored_path: Option<&str>,
+    start_address: usize,
+) -> Result<ScanResult, String> {
     if needle.is_empty() || needle.len() > 8 {
         return Err("Unsupported scan value size".into());
     }
@@ -398,11 +410,12 @@ fn scan_pattern_target(
     };
     let handle = ProcessHandle::open(pid)?;
     let started = Instant::now();
-    let mut address = 0usize;
+    let mut address = start_address;
     let mut bytes_scanned = 0usize;
     let mut addresses = Vec::new();
     let mut regions = 0;
     let mut limited = false;
+    let mut resume_address = None;
     while regions < MAX_REGIONS {
         if cancel.load(Ordering::Relaxed) {
             break;
@@ -412,6 +425,7 @@ fn scan_pattern_target(
             || started.elapsed() > MAX_DURATION
         {
             limited = true;
+            resume_address = Some(address);
             break;
         }
         let mut info = MEMORY_BASIC_INFORMATION::default();
@@ -433,6 +447,7 @@ fn scan_pattern_target(
         if next <= address {
             break;
         }
+        let region_start = address;
         address = next;
         if info.State != MEM_COMMIT
             || info.Type != MEM_PRIVATE
@@ -441,7 +456,7 @@ fn scan_pattern_target(
         {
             continue;
         }
-        let mut offset = 0;
+        let mut offset = region_start.saturating_sub(base);
         let mut overlap = Vec::new();
         while offset < info.RegionSize
             && bytes_scanned < max_scan_bytes
@@ -473,16 +488,27 @@ fn scan_pattern_target(
             }
             offset += count;
         }
+        if offset < info.RegionSize && !cancel.load(Ordering::Relaxed) {
+            limited = true;
+            resume_address = Some(base + offset.saturating_sub(needle.len() - 1));
+            break;
+        }
     }
     // PID reuse or a process restart must invalidate addresses before the UI receives them.
     if verify_identity(pid, start_time, stored_path)? != identity {
         return Err("The selected process changed during scanning".into());
     }
+    let limited = limited || regions >= MAX_REGIONS;
     Ok(ScanResult {
         addresses,
         bytes_scanned,
-        limited: limited || regions >= MAX_REGIONS,
+        limited,
         cancelled: cancel.load(Ordering::Relaxed),
+        next_address: if limited && !cancel.load(Ordering::Relaxed) {
+            Some(format!("{:X}", resume_address.unwrap_or(address)))
+        } else {
+            None
+        },
     })
 }
 
@@ -528,6 +554,121 @@ fn float_bytes(value: f32) -> Result<[u8; 4], String> {
         return Err("Enter a finite 32-bit floating-point value".into());
     }
     Ok(value.to_le_bytes())
+}
+
+fn typed_value_bytes(value_type: &str, value: &str) -> Result<Vec<u8>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err("Enter a value to scan".into());
+    }
+    let invalid = || format!("Invalid {value_type} scan value");
+    match value_type {
+        "u8" => Ok(vec![value.parse::<u8>().map_err(|_| invalid())?]),
+        "i16" => Ok(value
+            .parse::<i16>()
+            .map_err(|_| invalid())?
+            .to_le_bytes()
+            .to_vec()),
+        "i32" => Ok(value
+            .parse::<i32>()
+            .map_err(|_| invalid())?
+            .to_le_bytes()
+            .to_vec()),
+        "i64" => Ok(value
+            .parse::<i64>()
+            .map_err(|_| invalid())?
+            .to_le_bytes()
+            .to_vec()),
+        "f32" => {
+            let parsed = value.parse::<f32>().map_err(|_| invalid())?;
+            Ok(float_bytes(parsed)?.to_vec())
+        }
+        "f64" => {
+            let parsed = value.parse::<f64>().map_err(|_| invalid())?;
+            if !parsed.is_finite() {
+                return Err(invalid());
+            }
+            Ok(parsed.to_le_bytes().to_vec())
+        }
+        _ => Err("Unsupported scan value type".into()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedScanRequest {
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value_type: String,
+    value: String,
+    start_address: Option<String>,
+}
+
+#[tauri::command]
+pub async fn scan_library_typed(
+    store: State<'_, Store>,
+    control: State<'_, ScanControl>,
+    request: TypedScanRequest,
+) -> Result<ScanResult, String> {
+    let needle = typed_value_bytes(&request.value_type, &request.value)?;
+    let start_address = request
+        .start_address
+        .as_deref()
+        .map(parse_address)
+        .transpose()?
+        .unwrap_or(0);
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, request.game_id)?
+    };
+    registered_process(request.pid, request.start_time, &stored_path)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        scan_pattern_target_from(
+            request.pid,
+            request.start_time,
+            &needle,
+            &cancel,
+            Some(&stored_path),
+            start_address,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    outcome?
+}
+
+#[tauri::command]
+pub fn refine_library_typed(
+    store: State<'_, Store>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value_type: String,
+    value: String,
+    addresses: Vec<String>,
+) -> Result<ScanResult, String> {
+    let needle = typed_value_bytes(&value_type, &value)?;
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    refine_pattern_target(pid, start_time, &needle, addresses, Some(&stored_path))
 }
 
 #[tauri::command]
@@ -711,6 +852,7 @@ fn refine_pattern_target(
         addresses: result,
         limited: false,
         cancelled: false,
+        next_address: None,
     })
 }
 
@@ -1008,6 +1150,39 @@ mod tests {
         matching_addresses(0x1000, &bytes, &needle, &mut found);
         assert_eq!(found, ["1004"]);
         assert!(float_bytes(f32::NAN).is_err());
+    }
+
+    #[test]
+    fn typed_values_validate_ranges_and_preserve_i64_precision() {
+        assert_eq!(typed_value_bytes("u8", "255").unwrap(), [255]);
+        assert!(typed_value_bytes("u8", "256").is_err());
+        assert_eq!(
+            typed_value_bytes("i16", "-12").unwrap(),
+            (-12i16).to_le_bytes()
+        );
+        assert_eq!(
+            typed_value_bytes("i64", "9007199254740993").unwrap(),
+            9_007_199_254_740_993_i64.to_le_bytes()
+        );
+        assert!(typed_value_bytes("i64", "9223372036854775808").is_err());
+        assert_eq!(
+            typed_value_bytes("f64", "1.25").unwrap(),
+            1.25f64.to_le_bytes()
+        );
+        assert!(typed_value_bytes("f64", "NaN").is_err());
+        assert!(typed_value_bytes("f32", "Infinity").is_err());
+        assert!(typed_value_bytes("hex", "01").is_err());
+    }
+
+    #[test]
+    fn typed_matches_respect_value_width() {
+        let needle = typed_value_bytes("i64", "9007199254740993").unwrap();
+        let mut bytes = vec![0u8; 24];
+        bytes[8..16].copy_from_slice(&needle);
+        bytes[17..24].copy_from_slice(&needle[..7]);
+        let mut found = Vec::new();
+        matching_addresses(0x1000, &bytes, &needle, &mut found);
+        assert_eq!(found, ["1008"]);
     }
 
     #[test]
