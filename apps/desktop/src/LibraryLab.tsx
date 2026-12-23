@@ -25,6 +25,13 @@ type Observation = {
 type ScanType =
   "u8" | "i16" | "i32" | "i64" | "f32" | "f64" | "utf8" | "hex" | "aob";
 type ComparisonMode = "changed" | "unchanged" | "increased" | "decreased";
+type ScanMode = "exact" | "greater_than" | "less_than" | "between";
+const scanModeLabels: Record<ScanMode, string> = {
+  exact: "Exact value",
+  greater_than: "Greater than",
+  less_than: "Less than",
+  between: "Between (inclusive)",
+};
 const comparisonLabels: Record<ComparisonMode, string> = {
   changed: "Changed",
   unchanged: "Unchanged",
@@ -121,6 +128,8 @@ export default function LibraryLab() {
   const [selected, setSelected] = useState("");
   const [value, setValue] = useState("");
   const [scanType, setScanType] = useState<ScanType>("i32");
+  const [scanMode, setScanMode] = useState<ScanMode>("exact");
+  const [upperValue, setUpperValue] = useState("");
   const [comparisonMode, setComparisonMode] =
     useState<ComparisonMode>("changed");
   const [lastComparison, setLastComparison] = useState<ComparisonMode | null>(
@@ -129,6 +138,8 @@ export default function LibraryLab() {
   const [acknowledged, setAcknowledged] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [resultValue, setResultValue] = useState("");
+  const [resultQuery, setResultQuery] = useState("");
+  const [comparisonReady, setComparisonReady] = useState(false);
   const [addressFilter, setAddressFilter] = useState("");
   const [resultPage, setResultPage] = useState(0);
   const [scannedValue, setScannedValue] = useState<number | null>(null);
@@ -220,6 +231,7 @@ export default function LibraryLab() {
         setSelectedAddress("");
         setObservation(null);
         setLastComparison(null);
+        setComparisonReady(false);
         setScannedValue(null);
         setAcknowledged(false);
       }
@@ -232,12 +244,23 @@ export default function LibraryLab() {
 
   async function scan(refine: boolean, startAddress?: string) {
     if (!process || !acknowledged) return;
-    if (startAddress && resultValue !== value.trim()) {
-      toast.error("Restore the scanned value or start a new scan");
+    const mode = !refine && scanMode !== "exact" ? scanMode : null;
+    const query = JSON.stringify([
+      scanType,
+      mode,
+      value.trim(),
+      mode === "between" ? upperValue.trim() : null,
+    ]);
+    if (startAddress && resultQuery !== query) {
+      toast.error("Restore the scan criteria or start a new scan");
       return;
     }
     if (!validScanValue(scanType, value)) {
       toast.error(`Enter a valid ${scanLabels[scanType].toLowerCase()} value`);
+      return;
+    }
+    if (mode === "between" && !validScanValue(scanType, upperValue)) {
+      toast.error("Enter a valid numeric upper bound");
       return;
     }
     setBusy(true);
@@ -254,7 +277,14 @@ export default function LibraryLab() {
         refine ? "refine_library_typed" : "scan_library_typed",
         refine
           ? { ...request, addresses: result?.addresses ?? [] }
-          : { request: { ...request, startAddress } },
+          : {
+              request: {
+                ...request,
+                startAddress,
+                mode,
+                upper: mode === "between" ? upperValue.trim() : null,
+              },
+            },
       );
       const addresses = startAddress
         ? [...new Set([...(result?.addresses ?? []), ...next.addresses])].slice(
@@ -273,13 +303,17 @@ export default function LibraryLab() {
           : next,
       );
       setResultValue(value.trim());
+      setResultQuery(query);
+      setComparisonReady(numericScanTypes.includes(scanType) && mode === null);
       setObservation(null);
       setLastComparison(null);
       if (!startAddress) {
         setAddressFilter("");
         setResultPage(0);
       }
-      setScannedValue(scanType === "i32" ? Number(value) : null);
+      setScannedValue(
+        scanType === "i32" && mode === null ? Number(value) : null,
+      );
       if ((!refine && !startAddress) || !addresses.includes(selectedAddress)) {
         setSelectedAddress("");
       }
@@ -287,6 +321,7 @@ export default function LibraryLab() {
       setResult(null);
       setSelectedAddress("");
       setScannedValue(null);
+      setComparisonReady(false);
       toast.error(String(error));
     } finally {
       setBusy(false);
@@ -486,6 +521,7 @@ export default function LibraryLab() {
               setSelectedAddress("");
               setObservation(null);
               setLastComparison(null);
+              setComparisonReady(false);
               setScannedValue(null);
               setAcknowledged(false);
             }}
@@ -526,13 +562,16 @@ export default function LibraryLab() {
             value={scanType}
             disabled={busy}
             onChange={(event) => {
-              setScanType(event.target.value as ScanType);
+              const nextType = event.target.value as ScanType;
+              setScanType(nextType);
+              if (!numericScanTypes.includes(nextType)) setScanMode("exact");
               setResult(null);
               setAddressFilter("");
               setResultPage(0);
               setSelectedAddress("");
               setObservation(null);
               setLastComparison(null);
+              setComparisonReady(false);
               setScannedValue(null);
             }}
           >
@@ -544,8 +583,25 @@ export default function LibraryLab() {
             ))}
           </select>
         </label>
+        {numericScanTypes.includes(scanType) && (
+          <label>
+            New scan mode
+            <select
+              value={scanMode}
+              disabled={busy}
+              onChange={(event) => setScanMode(event.target.value as ScanMode)}
+            >
+              {(Object.keys(scanModeLabels) as ScanMode[]).map((mode) => (
+                <option key={mode} value={mode}>
+                  {scanModeLabels[mode]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label>
-          Exact {scanLabels[scanType].toLowerCase()}
+          {scanMode === "between" ? "Lower bound" : scanModeLabels[scanMode]} ·{" "}
+          {scanLabels[scanType].toLowerCase()}
           <input
             type="text"
             inputMode={
@@ -565,6 +621,18 @@ export default function LibraryLab() {
             onChange={(event) => setValue(event.target.value)}
           />
         </label>
+        {scanMode === "between" && (
+          <label>
+            Upper bound
+            <input
+              type="text"
+              inputMode="decimal"
+              value={upperValue}
+              disabled={busy}
+              onChange={(event) => setUpperValue(event.target.value)}
+            />
+          </label>
+        )}
         <button
           className="button primary"
           disabled={!process || !acknowledged || busy}
@@ -579,7 +647,7 @@ export default function LibraryLab() {
           }
           onClick={() => scan(true)}
         >
-          Refine results
+          Exact refine
         </button>
         {scanning && (
           <button className="button secondary" onClick={cancel}>
@@ -588,7 +656,13 @@ export default function LibraryLab() {
         )}
         {result?.nextAddress &&
           result.addresses.length < 1000 &&
-          resultValue === value.trim() && (
+          resultQuery ===
+            JSON.stringify([
+              scanType,
+              scanMode === "exact" ? null : scanMode,
+              value.trim(),
+              scanMode === "between" ? upperValue.trim() : null,
+            ]) && (
             <button
               className="button secondary"
               disabled={!process || !acknowledged || busy}
@@ -598,7 +672,7 @@ export default function LibraryLab() {
             </button>
           )}
       </div>
-      {result && numericScanTypes.includes(scanType) && (
+      {result && comparisonReady && (
         <div className="lab-controls">
           <label>
             Compare with previous scan
@@ -640,6 +714,9 @@ export default function LibraryLab() {
             {result.bytesScanned.toLocaleString()} bytes read.
             {lastComparison &&
               ` ${comparisonLabels[lastComparison]} since the previous scan.`}
+            {numericScanTypes.includes(scanType) &&
+              !comparisonReady &&
+              " Threshold results are read-only until an exact refine."}
             {result.cancelled && " Scan stopped by user."}
             {result.limited &&
               " A per-scan resource limit was reached; more matches may exist."}{" "}
