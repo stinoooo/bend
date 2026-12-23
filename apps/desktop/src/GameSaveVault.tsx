@@ -7,6 +7,7 @@ import "./SandboxSaveEditor.css";
 type Game = "blood-of-rome" | "defilade" | "norland";
 type SaveInfo = {
   name: string;
+  displayTitle: string | null;
   sizeBytes: number;
   modifiedSeconds: number;
   sha256: string;
@@ -171,8 +172,9 @@ export default function GameSaveVault() {
             onClick={() => select(save)}
             aria-pressed={selected?.name === save.name}
           >
-            <strong>{save.name}</strong>
+            <strong>{save.displayTitle ?? save.name}</strong>
             <small>
+              {save.displayTitle && <>{save.name} · </>}
               {save.format} · {(save.sizeBytes / 1024 / 1024).toFixed(1)} MB ·{" "}
               {new Date(save.modifiedSeconds * 1000).toLocaleString()}
             </small>
@@ -183,8 +185,9 @@ export default function GameSaveVault() {
         <>
           <div className="save-header vault-heading">
             <div>
-              <h3>{selected.name}</h3>
+              <h3>{selected.displayTitle ?? selected.name}</h3>
               <p>
+                {selected.displayTitle && <>{selected.name} · </>}
                 SHA-256: <code>{selected.sha256}</code>
               </p>
             </div>
