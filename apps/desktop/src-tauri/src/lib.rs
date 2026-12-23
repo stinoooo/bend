@@ -496,6 +496,7 @@ pub fn run() {
             database(&connection).map_err(std::io::Error::other)?;
             app.manage(Store(Mutex::new(connection)));
             app.manage(lab::ScanControl::default());
+            app.manage(lab::NumericScanState::default());
             app.manage(lab::AdjustmentState::default());
             app.manage(lab::LibraryAdjustmentState::default());
             Ok(())
@@ -519,6 +520,7 @@ pub fn run() {
             lab::refine_library_exact,
             lab::refine_library_float,
             lab::refine_library_typed,
+            lab::refine_library_relative,
             lab::read_library_scan_value,
             lab::current_library_adjustment,
             lab::apply_library_value,

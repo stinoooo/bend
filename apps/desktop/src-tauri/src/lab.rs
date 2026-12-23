@@ -68,6 +68,51 @@ pub struct ScanResult {
 #[derive(Default)]
 pub struct ScanControl(Mutex<Option<Arc<AtomicBool>>>);
 
+#[derive(Clone, PartialEq, Eq)]
+struct NumericScanSnapshot {
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    executable_path: String,
+    value_type: String,
+    scan_bytes: Vec<u8>,
+    entries: Vec<SnapshotEntry>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct SnapshotEntry {
+    address: String,
+    bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+pub struct NumericScanState(Mutex<Option<NumericScanSnapshot>>);
+
+impl NumericScanSnapshot {
+    fn same_scan(&self, other: &Self) -> bool {
+        self.game_id == other.game_id
+            && self.pid == other.pid
+            && self.start_time == other.start_time
+            && self.executable_path == other.executable_path
+            && self.value_type == other.value_type
+            && self.scan_bytes == other.scan_bytes
+    }
+
+    fn extend_exact_results(&mut self, addresses: &[String]) {
+        for address in addresses {
+            if self.entries.len() >= MAX_RESULTS {
+                break;
+            }
+            if !self.entries.iter().any(|entry| entry.address == *address) {
+                self.entries.push(SnapshotEntry {
+                    address: address.clone(),
+                    bytes: self.scan_bytes.clone(),
+                });
+            }
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppliedAdjustment {
@@ -710,13 +755,20 @@ pub struct TypedScanRequest {
     start_address: Option<String>,
 }
 
+fn is_numeric_scan_type(value_type: &str) -> bool {
+    matches!(value_type, "u8" | "i16" | "i32" | "i64" | "f32" | "f64")
+}
+
 #[tauri::command]
 pub async fn scan_library_typed(
     store: State<'_, Store>,
     control: State<'_, ScanControl>,
+    scan_state: State<'_, NumericScanState>,
     request: TypedScanRequest,
 ) -> Result<ScanResult, String> {
     let pattern = typed_scan_pattern(&request.value_type, &request.value)?;
+    let numeric = is_numeric_scan_type(&request.value_type);
+    let continuing = request.start_address.is_some();
     let start_address = request
         .start_address
         .as_deref()
@@ -728,6 +780,31 @@ pub async fn scan_library_typed(
         game_executable(&db, request.game_id)?
     };
     registered_process(request.pid, request.start_time, &stored_path)?;
+    let mut snapshot = NumericScanSnapshot {
+        game_id: request.game_id,
+        pid: request.pid,
+        start_time: request.start_time,
+        executable_path: stored_path.clone(),
+        value_type: request.value_type.clone(),
+        scan_bytes: pattern.bytes.clone(),
+        entries: Vec::new(),
+    };
+    {
+        let mut active = scan_state
+            .0
+            .lock()
+            .map_err(|_| "Scan history is unavailable")?;
+        if continuing && numeric {
+            let previous = active
+                .as_ref()
+                .ok_or("Start a new numeric scan before continuing")?;
+            if !previous.same_scan(&snapshot) {
+                return Err("The numeric scan changed. Start a new scan".into());
+            }
+        } else if !continuing {
+            *active = None;
+        }
+    }
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut active = control
@@ -755,12 +832,34 @@ pub async fn scan_library_typed(
         .0
         .lock()
         .map_err(|_| "Scan control is unavailable")? = None;
-    outcome?
+    let result = outcome??;
+    if numeric {
+        let mut active = scan_state
+            .0
+            .lock()
+            .map_err(|_| "Scan history is unavailable")?;
+        if continuing {
+            let previous = active
+                .as_mut()
+                .ok_or("The numeric scan changed during continuation")?;
+            if !previous.same_scan(&snapshot) {
+                return Err("The numeric scan changed during continuation".into());
+            }
+            snapshot.entries = std::mem::take(&mut previous.entries);
+        } else if active.is_some() {
+            return Err("The scan changed while the new range was running".into());
+        }
+        snapshot.extend_exact_results(&result.addresses);
+        *active = Some(snapshot);
+    }
+    Ok(result)
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)] // Tauri command arguments match the existing flat invoke payload.
 pub fn refine_library_typed(
     store: State<'_, Store>,
+    scan_state: State<'_, NumericScanState>,
     game_id: i64,
     pid: u32,
     start_time: u64,
@@ -773,7 +872,175 @@ pub fn refine_library_typed(
         let db = lock(&store)?;
         game_executable(&db, game_id)?
     };
-    refine_scan_pattern_target(pid, start_time, &pattern, addresses, Some(&stored_path))
+    let result =
+        refine_scan_pattern_target(pid, start_time, &pattern, addresses, Some(&stored_path))?;
+    let mut active = scan_state
+        .0
+        .lock()
+        .map_err(|_| "Scan history is unavailable")?;
+    if is_numeric_scan_type(&value_type) {
+        let mut snapshot = NumericScanSnapshot {
+            game_id,
+            pid,
+            start_time,
+            executable_path: stored_path,
+            value_type,
+            scan_bytes: pattern.bytes,
+            entries: Vec::new(),
+        };
+        snapshot.extend_exact_results(&result.addresses);
+        *active = Some(snapshot);
+    } else {
+        *active = None;
+    }
+    Ok(result)
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelativeScanMode {
+    Changed,
+    Unchanged,
+    Increased,
+    Decreased,
+}
+
+fn numeric_width(value_type: &str) -> Option<usize> {
+    match value_type {
+        "u8" => Some(1),
+        "i16" => Some(2),
+        "i32" | "f32" => Some(4),
+        "i64" | "f64" => Some(8),
+        _ => None,
+    }
+}
+
+fn relative_match(
+    value_type: &str,
+    mode: RelativeScanMode,
+    previous: &[u8],
+    current: &[u8],
+) -> Result<bool, String> {
+    let width = numeric_width(value_type).ok_or("Relative scans require a numeric value type")?;
+    if previous.len() != width || current.len() != width {
+        return Err("Invalid scan history width".into());
+    }
+    match mode {
+        RelativeScanMode::Changed => return Ok(current != previous),
+        RelativeScanMode::Unchanged => return Ok(current == previous),
+        _ => {}
+    }
+    macro_rules! order_as {
+        ($kind:ty) => {{
+            let old = <$kind>::from_le_bytes(
+                previous
+                    .try_into()
+                    .map_err(|_| "Invalid scan history width")?,
+            );
+            let new = <$kind>::from_le_bytes(
+                current
+                    .try_into()
+                    .map_err(|_| "Invalid scan history width")?,
+            );
+            new.partial_cmp(&old)
+        }};
+    }
+    let order = match value_type {
+        "u8" => order_as!(u8),
+        "i16" => order_as!(i16),
+        "i32" => order_as!(i32),
+        "i64" => order_as!(i64),
+        "f32" => order_as!(f32),
+        "f64" => order_as!(f64),
+        _ => unreachable!(),
+    };
+    Ok(match mode {
+        RelativeScanMode::Increased => order == Some(std::cmp::Ordering::Greater),
+        RelativeScanMode::Decreased => order == Some(std::cmp::Ordering::Less),
+        _ => unreachable!(),
+    })
+}
+
+fn refine_relative_target(
+    snapshot: &NumericScanSnapshot,
+    mode: RelativeScanMode,
+) -> Result<(ScanResult, Vec<SnapshotEntry>), String> {
+    verify_identity(
+        snapshot.pid,
+        snapshot.start_time,
+        Some(&snapshot.executable_path),
+    )?;
+    let handle = ProcessHandle::open(snapshot.pid)?;
+    let mut entries = Vec::new();
+    let mut bytes_scanned = 0;
+    for entry in &snapshot.entries {
+        let address = parse_address(&entry.address)?;
+        let mut current = vec![0; entry.bytes.len()];
+        let actual = handle.read(address, &mut current);
+        bytes_scanned += actual;
+        if actual == current.len()
+            && relative_match(&snapshot.value_type, mode, &entry.bytes, &current)?
+        {
+            entries.push(SnapshotEntry {
+                address: entry.address.clone(),
+                bytes: current,
+            });
+        }
+    }
+    verify_identity(
+        snapshot.pid,
+        snapshot.start_time,
+        Some(&snapshot.executable_path),
+    )?;
+    let result = ScanResult {
+        addresses: entries.iter().map(|entry| entry.address.clone()).collect(),
+        bytes_scanned,
+        limited: false,
+        cancelled: false,
+        next_address: None,
+    };
+    Ok((result, entries))
+}
+
+#[tauri::command]
+pub fn refine_library_relative(
+    store: State<'_, Store>,
+    scan_state: State<'_, NumericScanState>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    mode: RelativeScanMode,
+) -> Result<ScanResult, String> {
+    let executable_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    let snapshot = scan_state
+        .0
+        .lock()
+        .map_err(|_| "Scan history is unavailable")?
+        .clone()
+        .ok_or("Start an exact numeric scan first")?;
+    if snapshot.game_id != game_id
+        || snapshot.pid != pid
+        || snapshot.start_time != start_time
+        || snapshot.executable_path != executable_path
+    {
+        return Err("The selected process changed. Start a new scan".into());
+    }
+    let (result, entries) = refine_relative_target(&snapshot, mode)?;
+    let mut active = scan_state
+        .0
+        .lock()
+        .map_err(|_| "Scan history is unavailable")?;
+    if active.as_ref() != Some(&snapshot) {
+        return Err("The scan changed during refinement".into());
+    }
+    let mut updated = snapshot;
+    updated.entries = entries;
+    updated.scan_bytes.clear(); // A range continuation cannot mix old exact matches with newer observations.
+    *active = Some(updated);
+    Ok(result)
 }
 
 #[tauri::command]
@@ -1402,6 +1669,78 @@ mod tests {
             "48 8B 17 90"
         );
         assert!(display_observed_value("i32", &[1, 2]).is_err());
+    }
+
+    #[test]
+    fn relative_modes_compare_typed_values_and_raw_changes() {
+        assert!(relative_match(
+            "i64",
+            RelativeScanMode::Increased,
+            &9_007_199_254_740_993_i64.to_le_bytes(),
+            &9_007_199_254_740_994_i64.to_le_bytes(),
+        )
+        .unwrap());
+        assert!(relative_match(
+            "i16",
+            RelativeScanMode::Decreased,
+            &(-1i16).to_le_bytes(),
+            &(-2i16).to_le_bytes(),
+        )
+        .unwrap());
+        assert!(relative_match(
+            "f32",
+            RelativeScanMode::Changed,
+            &0.0f32.to_le_bytes(),
+            &(-0.0f32).to_le_bytes(),
+        )
+        .unwrap());
+        assert!(!relative_match(
+            "f32",
+            RelativeScanMode::Increased,
+            &1.0f32.to_le_bytes(),
+            &f32::NAN.to_le_bytes(),
+        )
+        .unwrap());
+        assert!(relative_match("hex", RelativeScanMode::Changed, &[1], &[2]).is_err());
+    }
+
+    #[test]
+    fn relative_refinement_updates_the_observed_baseline() {
+        let mut value = Box::new(100i32);
+        let address = format!("{:X}", (&*value as *const i32) as usize);
+        let system = System::new_all().unwrap();
+        let process = system.process(Pid::from_u32(std::process::id())).unwrap();
+        let path = fs::canonicalize(process.exe().unwrap()).unwrap();
+        let snapshot = NumericScanSnapshot {
+            game_id: 1,
+            pid: std::process::id(),
+            start_time: process.start_time(),
+            executable_path: path.to_string_lossy().to_string(),
+            value_type: "i32".into(),
+            scan_bytes: 100i32.to_le_bytes().to_vec(),
+            entries: vec![SnapshotEntry {
+                address: address.clone(),
+                bytes: 100i32.to_le_bytes().to_vec(),
+            }],
+        };
+        let (unchanged, _) =
+            refine_relative_target(&snapshot, RelativeScanMode::Unchanged).unwrap();
+        assert_eq!(
+            unchanged.addresses.as_slice(),
+            std::slice::from_ref(&address)
+        );
+        *value = 125;
+        let (increased, entries) =
+            refine_relative_target(&snapshot, RelativeScanMode::Increased).unwrap();
+        assert_eq!(
+            increased.addresses.as_slice(),
+            std::slice::from_ref(&address)
+        );
+        let mut updated = snapshot;
+        updated.entries = entries;
+        *value = 110;
+        let (decreased, _) = refine_relative_target(&updated, RelativeScanMode::Decreased).unwrap();
+        assert_eq!(decreased.addresses, [address]);
     }
 
     #[test]

@@ -24,6 +24,14 @@ type Observation = {
 };
 type ScanType =
   "u8" | "i16" | "i32" | "i64" | "f32" | "f64" | "utf8" | "hex" | "aob";
+type ComparisonMode = "changed" | "unchanged" | "increased" | "decreased";
+const comparisonLabels: Record<ComparisonMode, string> = {
+  changed: "Changed",
+  unchanged: "Unchanged",
+  increased: "Increased",
+  decreased: "Decreased",
+};
+const numericScanTypes: ScanType[] = ["u8", "i16", "i32", "i64", "f32", "f64"];
 const scanLabels: Record<ScanType, string> = {
   u8: "Byte (unsigned)",
   i16: "Signed 16-bit integer",
@@ -113,6 +121,11 @@ export default function LibraryLab() {
   const [selected, setSelected] = useState("");
   const [value, setValue] = useState("");
   const [scanType, setScanType] = useState<ScanType>("i32");
+  const [comparisonMode, setComparisonMode] =
+    useState<ComparisonMode>("changed");
+  const [lastComparison, setLastComparison] = useState<ComparisonMode | null>(
+    null,
+  );
   const [acknowledged, setAcknowledged] = useState(false);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [resultValue, setResultValue] = useState("");
@@ -206,6 +219,7 @@ export default function LibraryLab() {
         setResultPage(0);
         setSelectedAddress("");
         setObservation(null);
+        setLastComparison(null);
         setScannedValue(null);
         setAcknowledged(false);
       }
@@ -260,6 +274,7 @@ export default function LibraryLab() {
       );
       setResultValue(value.trim());
       setObservation(null);
+      setLastComparison(null);
       if (!startAddress) {
         setAddressFilter("");
         setResultPage(0);
@@ -284,6 +299,35 @@ export default function LibraryLab() {
       await invoke<boolean>("cancel_lab_scan");
     } catch (error) {
       toast.error(String(error));
+    }
+  }
+
+  async function compare() {
+    if (
+      !process ||
+      !acknowledged ||
+      !result?.addresses.length ||
+      !numericScanTypes.includes(scanType)
+    )
+      return;
+    setBusy(true);
+    try {
+      const next = await invoke<ScanResult>("refine_library_relative", {
+        gameId: process.gameId,
+        pid: process.pid,
+        startTime: process.startTime,
+        mode: comparisonMode,
+      });
+      setResult(next);
+      setScannedValue(null);
+      setSelectedAddress("");
+      setObservation(null);
+      setResultPage(0);
+      setLastComparison(comparisonMode);
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -441,6 +485,7 @@ export default function LibraryLab() {
               setResultPage(0);
               setSelectedAddress("");
               setObservation(null);
+              setLastComparison(null);
               setScannedValue(null);
               setAcknowledged(false);
             }}
@@ -487,6 +532,7 @@ export default function LibraryLab() {
               setResultPage(0);
               setSelectedAddress("");
               setObservation(null);
+              setLastComparison(null);
               setScannedValue(null);
             }}
           >
@@ -552,11 +598,48 @@ export default function LibraryLab() {
             </button>
           )}
       </div>
+      {result && numericScanTypes.includes(scanType) && (
+        <div className="lab-controls">
+          <label>
+            Compare with previous scan
+            <select
+              value={comparisonMode}
+              disabled={busy}
+              onChange={(event) =>
+                setComparisonMode(event.target.value as ComparisonMode)
+              }
+            >
+              {(Object.keys(comparisonLabels) as ComparisonMode[]).map(
+                (mode) => (
+                  <option key={mode} value={mode}>
+                    {comparisonLabels[mode]}
+                  </option>
+                ),
+              )}
+            </select>
+          </label>
+          <button
+            className="button secondary"
+            disabled={
+              !process || !acknowledged || !result.addresses.length || busy
+            }
+            onClick={compare}
+          >
+            Refine by comparison
+          </button>
+          <span>
+            Each comparison updates the observed baseline. Use an exact refine
+            before applying a value.
+          </span>
+        </div>
+      )}
       {result && (
         <div>
           <h3>{result.addresses.length} matching addresses</h3>
           <p>
             {result.bytesScanned.toLocaleString()} bytes read.
+            {lastComparison &&
+              ` ${comparisonLabels[lastComparison]} since the previous scan.`}
             {result.cancelled && " Scan stopped by user."}
             {result.limited &&
               " A per-scan resource limit was reached; more matches may exist."}{" "}
