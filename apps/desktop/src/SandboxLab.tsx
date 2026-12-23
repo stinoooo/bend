@@ -190,7 +190,9 @@ export default function SandboxLab() {
         <div>
           <span className="eyebrow">ADVANCED WORKSPACE</span>
           <h1>Bend Lab</h1>
-          <p>Investigate values in Bend&apos;s original sandbox game.</p>
+          <p>
+            Investigate the original sandbox and eligible games in your library.
+          </p>
         </div>
       </div>
       <div className="lab-intro">

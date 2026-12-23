@@ -28,7 +28,7 @@ Defilade's local save path and format have not been verified. Bend does not offe
 
 ## Verification needed for each trainer
 
-Bend Lab can inspect exact byte, signed 16-bit, signed 32-bit, signed 64-bit, 32-bit float, and 64-bit double values in a registered running game. Scans can continue from their resource-limited cursor. Only signed 32-bit results can be adjusted; other types are read-only. Floating-point scans use exact IEEE 754 representation; rounded in-game displays may not correspond to the same bytes. This expands investigation coverage but does not validate any trainer for these games.
+Bend Lab can inspect exact numeric, UTF-8, hex, and wildcard byte-pattern values in a registered running game. Numeric searches also support threshold ranges and sequential changed, unchanged, increased, and decreased refinement. The Lab can show memory regions and manually re-read selected addresses. Scans can continue from their resource-limited cursor. Only exact signed 32-bit results can be adjusted. Threshold and comparison results require an exact signed 32-bit refinement before adjustment; other value types remain read-only. Floating-point scans use exact IEEE 754 representations, so rounded in-game displays may not correspond to the same bytes. These investigation tools do not validate a trainer for any of the three games.
 
 1. Reproduce a clearly identified single-player game state using a disposable save or test profile.
 2. Record the exact executable fingerprint and in-game version before scanning.
