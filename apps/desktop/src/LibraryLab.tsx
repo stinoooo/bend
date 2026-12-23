@@ -135,7 +135,11 @@ type Trainer = {
   };
 };
 
-export default function LibraryLab() {
+export default function LibraryLab({
+  restoreEpoch = 0,
+}: {
+  restoreEpoch?: number;
+}) {
   const [processes, setProcesses] = useState<LibraryProcess[]>([]);
   const [selected, setSelected] = useState("");
   const [value, setValue] = useState("");
@@ -204,6 +208,13 @@ export default function LibraryLab() {
       .then(setTrainers)
       .catch((error) => toast.error(String(error)));
   }, []);
+
+  useEffect(() => {
+    if (!isTauri() || restoreEpoch === 0) return;
+    void invoke<Adjustment | null>("current_library_adjustment")
+      .then(setAdjustment)
+      .catch((error) => toast.error(String(error)));
+  }, [restoreEpoch]);
 
   useEffect(() => {
     if (
