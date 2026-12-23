@@ -28,6 +28,12 @@ For these two games, the Save editor can create named byte-for-byte snapshots un
 
 Defilade's local save path and format have not been verified. Bend does not offer a save adapter for it yet.
 
+### Norland save layout observation — 23 December
+
+Read-only inspection of the original day-26 save (SHA-256 `B5DB6B9D9C24435E17BB5A57F5E9FCBBD9D2BB0710C5DE53090FD6F5F21928A8`) found a 5,686,601-byte file. It begins with the null-terminated version string `0.5588.9777.0` and other binary metadata. A UTF-8 JSON object begins at byte offset 62 and ends at offset 3,865,005; a further binary section follows. The JSON object contains game-state sections including `buildings`, `budget`, and `actors`. The installed executable reports a different version, `0.6157.10308.0`.
+
+This mixed format is not safely editable by replacing JSON alone. The following binary section, length fields, possible checksums, and version compatibility have not been established. Bend continues to treat Norland saves as opaque files for byte-for-byte snapshot and restore. A structured adapter requires a validated parser and writer, round-trip tests across supported versions, and a disposable-save game load before it can expose fields such as gold.
+
 ## Verification needed for each trainer
 
 Bend Lab can inspect exact numeric, UTF-8, hex, and wildcard byte-pattern values in a registered running game. Numeric searches also support threshold ranges and sequential changed, unchanged, increased, and decreased refinement. A separate unknown-initial flow retains up to 4 MiB of numeric candidates from a chosen start address and can narrow them through those comparisons and an exact value. The Lab can show memory regions and manually re-read selected addresses. Exact and threshold scans can continue from their resource-limited cursor; the unknown-initial flow replaces its 4 MiB baseline when started again. Only exact signed 32-bit results can be adjusted. Threshold and comparison results require an exact signed 32-bit refinement before adjustment; other value types remain read-only. Floating-point scans use exact IEEE 754 representations, so rounded in-game displays may not correspond to the same bytes. These investigation tools do not validate a trainer for any of the three games.
