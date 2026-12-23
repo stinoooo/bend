@@ -777,6 +777,73 @@ pub fn refine_library_typed(
 }
 
 #[tauri::command]
+pub fn read_library_scan_value(
+    store: State<'_, Store>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    value_type: String,
+    scan_value: String,
+    address: String,
+) -> Result<String, String> {
+    let pattern = typed_scan_pattern(&value_type, &scan_value)?;
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    read_scan_value_target(
+        pid,
+        start_time,
+        &stored_path,
+        &value_type,
+        &pattern,
+        &address,
+    )
+}
+
+fn read_scan_value_target(
+    pid: u32,
+    start_time: u64,
+    stored_path: &str,
+    value_type: &str,
+    pattern: &ScanPattern,
+    address: &str,
+) -> Result<String, String> {
+    let address = parse_address(address)?;
+    if !address.is_multiple_of(pattern.alignment) {
+        return Err("The address is not aligned for this value type".into());
+    }
+    verify_identity(pid, start_time, Some(stored_path))?;
+    let handle = ProcessHandle::open(pid)?;
+    let mut bytes = vec![0; pattern.bytes.len()];
+    if handle.read(address, &mut bytes) != bytes.len() {
+        return Err("The selected address is no longer readable".into());
+    }
+    verify_identity(pid, start_time, Some(stored_path))?;
+    display_observed_value(value_type, &bytes)
+}
+
+fn display_observed_value(value_type: &str, bytes: &[u8]) -> Result<String, String> {
+    let invalid = || "Invalid observed value width".to_string();
+    match value_type {
+        "u8" if bytes.len() == 1 => Ok(bytes[0].to_string()),
+        "u8" => Err(invalid()),
+        "i16" => Ok(i16::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string()),
+        "i32" => Ok(i32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string()),
+        "i64" => Ok(i64::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string()),
+        "f32" => Ok(f32::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string()),
+        "f64" => Ok(f64::from_le_bytes(bytes.try_into().map_err(|_| invalid())?).to_string()),
+        "utf8" => Ok(String::from_utf8_lossy(bytes).into_owned()),
+        "hex" | "aob" => Ok(bytes
+            .iter()
+            .map(|byte| format!("{byte:02X}"))
+            .collect::<Vec<_>>()
+            .join(" ")),
+        _ => Err("Unsupported scan value type".into()),
+    }
+}
+
+#[tauri::command]
 pub async fn scan_library_float(
     store: State<'_, Store>,
     control: State<'_, ScanControl>,
@@ -1320,6 +1387,24 @@ mod tests {
     }
 
     #[test]
+    fn observed_values_preserve_numeric_precision_and_pattern_bytes() {
+        let precise = 9_007_199_254_740_993_i64;
+        assert_eq!(
+            display_observed_value("i64", &precise.to_le_bytes()).unwrap(),
+            precise.to_string()
+        );
+        assert_eq!(
+            display_observed_value("f64", &1.25f64.to_le_bytes()).unwrap(),
+            "1.25"
+        );
+        assert_eq!(
+            display_observed_value("aob", &[0x48, 0x8B, 0x17, 0x90]).unwrap(),
+            "48 8B 17 90"
+        );
+        assert!(display_observed_value("i32", &[1, 2]).is_err());
+    }
+
+    #[test]
     fn typed_matches_respect_value_width() {
         let needle = typed_value_bytes("i64", "9007199254740993").unwrap();
         let mut bytes = vec![0u8; 24];
@@ -1387,7 +1472,28 @@ mod tests {
             Some(&path),
         )
         .unwrap();
-        assert_eq!(result.addresses, [address]);
+        assert_eq!(result.addresses.as_slice(), std::slice::from_ref(&address));
+        assert_eq!(
+            read_scan_value_target(
+                std::process::id(),
+                process.start_time(),
+                &path,
+                "aob",
+                &pattern,
+                &address,
+            )
+            .unwrap(),
+            "48 8B 7F 90"
+        );
+        assert!(read_scan_value_target(
+            std::process::id(),
+            process.start_time() + 1,
+            &path,
+            "aob",
+            &pattern,
+            &address,
+        )
+        .is_err());
     }
 
     #[test]

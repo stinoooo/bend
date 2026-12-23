@@ -17,6 +17,11 @@ type ScanResult = {
   cancelled: boolean;
   nextAddress: string | null;
 };
+type Observation = {
+  address: string;
+  previous: string | null;
+  current: string;
+};
 type ScanType =
   "u8" | "i16" | "i32" | "i64" | "f32" | "f64" | "utf8" | "hex" | "aob";
 const scanLabels: Record<ScanType, string> = {
@@ -115,6 +120,7 @@ export default function LibraryLab() {
   const [resultPage, setResultPage] = useState(0);
   const [scannedValue, setScannedValue] = useState<number | null>(null);
   const [selectedAddress, setSelectedAddress] = useState("");
+  const [observation, setObservation] = useState<Observation | null>(null);
   const [replacement, setReplacement] = useState("");
   const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
   const activeAdjustmentPid = adjustment?.pid;
@@ -199,6 +205,7 @@ export default function LibraryLab() {
         setAddressFilter("");
         setResultPage(0);
         setSelectedAddress("");
+        setObservation(null);
         setScannedValue(null);
         setAcknowledged(false);
       }
@@ -252,6 +259,7 @@ export default function LibraryLab() {
           : next,
       );
       setResultValue(value.trim());
+      setObservation(null);
       if (!startAddress) {
         setAddressFilter("");
         setResultPage(0);
@@ -276,6 +284,32 @@ export default function LibraryLab() {
       await invoke<boolean>("cancel_lab_scan");
     } catch (error) {
       toast.error(String(error));
+    }
+  }
+
+  async function inspectSelectedAddress() {
+    if (!process || !selectedAddress || !result) return;
+    const address = selectedAddress;
+    setBusy(true);
+    try {
+      const current = await invoke<string>("read_library_scan_value", {
+        gameId: process.gameId,
+        pid: process.pid,
+        startTime: process.startTime,
+        valueType: scanType,
+        scanValue: resultValue,
+        address,
+      });
+      setObservation((prior) => ({
+        address,
+        previous: prior?.address === address ? prior.current : null,
+        current,
+      }));
+    } catch (error) {
+      setObservation(null);
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -406,6 +440,7 @@ export default function LibraryLab() {
               setAddressFilter("");
               setResultPage(0);
               setSelectedAddress("");
+              setObservation(null);
               setScannedValue(null);
               setAcknowledged(false);
             }}
@@ -451,6 +486,7 @@ export default function LibraryLab() {
               setAddressFilter("");
               setResultPage(0);
               setSelectedAddress("");
+              setObservation(null);
               setScannedValue(null);
             }}
           >
@@ -550,7 +586,10 @@ export default function LibraryLab() {
                 className={`lab-address ${selectedAddress === address ? "selected" : ""}`}
                 key={address}
                 type="button"
-                onClick={() => setSelectedAddress(address)}
+                onClick={() => {
+                  setSelectedAddress(address);
+                  setObservation(null);
+                }}
               >
                 0x{address}
               </button>
@@ -576,6 +615,23 @@ export default function LibraryLab() {
                 Next
               </button>
             </div>
+          )}
+        </div>
+      )}
+      {selectedAddress && result && (
+        <div className="lab-controls">
+          <button
+            className="button secondary"
+            disabled={!process || !acknowledged || busy}
+            onClick={inspectSelectedAddress}
+          >
+            <RefreshCw size={15} /> Read current value
+          </button>
+          {observation?.address === selectedAddress && (
+            <span>
+              0x{selectedAddress} · Previous read: {observation.previous ?? "—"}
+              {" · "}Current read: {observation.current}
+            </span>
           )}
         </div>
       )}

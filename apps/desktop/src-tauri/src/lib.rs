@@ -519,6 +519,7 @@ pub fn run() {
             lab::refine_library_exact,
             lab::refine_library_float,
             lab::refine_library_typed,
+            lab::read_library_scan_value,
             lab::current_library_adjustment,
             lab::apply_library_value,
             lab::restore_library_value,
