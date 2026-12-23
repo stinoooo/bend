@@ -388,6 +388,14 @@ struct ScanPattern {
     required: Vec<bool>,
     alignment: usize,
     is_exact: bool,
+    threshold: Option<NumericThreshold>,
+}
+
+struct NumericThreshold {
+    value_type: String,
+    mode: ThresholdMode,
+    lower: Vec<u8>,
+    upper: Option<Vec<u8>>,
 }
 
 impl ScanPattern {
@@ -397,10 +405,14 @@ impl ScanPattern {
             required: vec![true; bytes.len()],
             alignment,
             is_exact: true,
+            threshold: None,
         }
     }
 
     fn matches(&self, candidate: &[u8]) -> bool {
+        if let Some(threshold) = &self.threshold {
+            return threshold.matches(candidate);
+        }
         if self.is_exact {
             return candidate == self.bytes;
         }
@@ -745,6 +757,7 @@ fn typed_scan_pattern(value_type: &str, value: &str) -> Result<ScanPattern, Stri
             is_exact: !required.contains(&false),
             required,
             alignment: 1,
+            threshold: None,
         });
     }
     let bytes = typed_value_bytes(value_type, value)?;
@@ -752,6 +765,44 @@ fn typed_scan_pattern(value_type: &str, value: &str) -> Result<ScanPattern, Stri
         &bytes,
         typed_alignment(value_type, bytes.len()),
     ))
+}
+
+fn typed_threshold_pattern(
+    value_type: &str,
+    mode: ThresholdMode,
+    value: &str,
+    upper: Option<&str>,
+) -> Result<ScanPattern, String> {
+    let width = numeric_width(value_type).ok_or("Threshold scans require a numeric value type")?;
+    let lower = typed_value_bytes(value_type, value)?;
+    let upper = match mode {
+        ThresholdMode::Between => {
+            let upper = upper.ok_or("Enter the upper bound")?;
+            let bytes = typed_value_bytes(value_type, upper)?;
+            if numeric_order(value_type, &lower, &bytes) == Some(std::cmp::Ordering::Greater) {
+                return Err("The lower bound must not exceed the upper bound".into());
+            }
+            Some(bytes)
+        }
+        _ => {
+            if upper.is_some_and(|value| !value.trim().is_empty()) {
+                return Err("An upper bound is only valid for a between scan".into());
+            }
+            None
+        }
+    };
+    Ok(ScanPattern {
+        bytes: vec![0; width],
+        required: vec![true; width],
+        alignment: width,
+        is_exact: false,
+        threshold: Some(NumericThreshold {
+            value_type: value_type.into(),
+            mode,
+            lower,
+            upper,
+        }),
+    })
 }
 
 #[derive(Deserialize)]
@@ -763,6 +814,8 @@ pub struct TypedScanRequest {
     value_type: String,
     value: String,
     start_address: Option<String>,
+    mode: Option<ThresholdMode>,
+    upper: Option<String>,
 }
 
 fn is_numeric_scan_type(value_type: &str) -> bool {
@@ -776,8 +829,17 @@ pub async fn scan_library_typed(
     scan_state: State<'_, NumericScanState>,
     request: TypedScanRequest,
 ) -> Result<ScanResult, String> {
-    let pattern = typed_scan_pattern(&request.value_type, &request.value)?;
-    let numeric = is_numeric_scan_type(&request.value_type);
+    let pattern = if let Some(mode) = request.mode {
+        typed_threshold_pattern(
+            &request.value_type,
+            mode,
+            &request.value,
+            request.upper.as_deref(),
+        )?
+    } else {
+        typed_scan_pattern(&request.value_type, &request.value)?
+    };
+    let numeric = request.mode.is_none() && is_numeric_scan_type(&request.value_type);
     let continuing = request.start_address.is_some();
     let start_address = request
         .start_address
@@ -915,6 +977,14 @@ pub enum RelativeScanMode {
     Decreased,
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThresholdMode {
+    GreaterThan,
+    LessThan,
+    Between,
+}
+
 fn numeric_width(value_type: &str) -> Option<usize> {
     match value_type {
         "u8" => Some(1),
@@ -922,6 +992,50 @@ fn numeric_width(value_type: &str) -> Option<usize> {
         "i32" | "f32" => Some(4),
         "i64" | "f64" => Some(8),
         _ => None,
+    }
+}
+
+fn numeric_order(value_type: &str, left: &[u8], right: &[u8]) -> Option<std::cmp::Ordering> {
+    let width = numeric_width(value_type)?;
+    if left.len() != width || right.len() != width {
+        return None;
+    }
+    macro_rules! order_as {
+        ($kind:ty) => {{
+            let left = <$kind>::from_le_bytes(left.try_into().ok()?);
+            let right = <$kind>::from_le_bytes(right.try_into().ok()?);
+            left.partial_cmp(&right)
+        }};
+    }
+    match value_type {
+        "u8" => order_as!(u8),
+        "i16" => order_as!(i16),
+        "i32" => order_as!(i32),
+        "i64" => order_as!(i64),
+        "f32" => order_as!(f32),
+        "f64" => order_as!(f64),
+        _ => None,
+    }
+}
+
+impl NumericThreshold {
+    fn matches(&self, candidate: &[u8]) -> bool {
+        let lower = numeric_order(&self.value_type, candidate, &self.lower);
+        match self.mode {
+            ThresholdMode::GreaterThan => lower == Some(std::cmp::Ordering::Greater),
+            ThresholdMode::LessThan => lower == Some(std::cmp::Ordering::Less),
+            ThresholdMode::Between => {
+                matches!(
+                    lower,
+                    Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Greater)
+                ) && self.upper.as_ref().is_some_and(|upper| {
+                    matches!(
+                        numeric_order(&self.value_type, candidate, upper),
+                        Some(std::cmp::Ordering::Equal | std::cmp::Ordering::Less)
+                    )
+                })
+            }
+        }
     }
 }
 
@@ -940,30 +1054,7 @@ fn relative_match(
         RelativeScanMode::Unchanged => return Ok(current == previous),
         _ => {}
     }
-    macro_rules! order_as {
-        ($kind:ty) => {{
-            let old = <$kind>::from_le_bytes(
-                previous
-                    .try_into()
-                    .map_err(|_| "Invalid scan history width")?,
-            );
-            let new = <$kind>::from_le_bytes(
-                current
-                    .try_into()
-                    .map_err(|_| "Invalid scan history width")?,
-            );
-            new.partial_cmp(&old)
-        }};
-    }
-    let order = match value_type {
-        "u8" => order_as!(u8),
-        "i16" => order_as!(i16),
-        "i32" => order_as!(i32),
-        "i64" => order_as!(i64),
-        "f32" => order_as!(f32),
-        "f64" => order_as!(f64),
-        _ => unreachable!(),
-    };
+    let order = numeric_order(value_type, current, previous);
     Ok(match mode {
         RelativeScanMode::Increased => order == Some(std::cmp::Ordering::Greater),
         RelativeScanMode::Decreased => order == Some(std::cmp::Ordering::Less),
@@ -1712,6 +1803,36 @@ mod tests {
         )
         .unwrap());
         assert!(relative_match("hex", RelativeScanMode::Changed, &[1], &[2]).is_err());
+    }
+
+    #[test]
+    fn threshold_scans_compare_aligned_numeric_values() {
+        let pattern =
+            typed_threshold_pattern("i32", ThresholdMode::GreaterThan, "10", None).unwrap();
+        let mut bytes = vec![0; 12];
+        bytes[0..4].copy_from_slice(&9i32.to_le_bytes());
+        bytes[4..8].copy_from_slice(&10i32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&11i32.to_le_bytes());
+        let mut found = Vec::new();
+        matching_addresses(0x1000, &bytes, &pattern, &mut found);
+        assert_eq!(found, ["1008"]);
+
+        let between =
+            typed_threshold_pattern("i16", ThresholdMode::Between, "-2", Some("2")).unwrap();
+        assert!(between.matches(&(-2i16).to_le_bytes()));
+        assert!(between.matches(&2i16.to_le_bytes()));
+        assert!(!between.matches(&3i16.to_le_bytes()));
+        assert!(typed_threshold_pattern("i16", ThresholdMode::Between, "3", Some("2")).is_err());
+        assert!(typed_threshold_pattern("utf8", ThresholdMode::LessThan, "2", None).is_err());
+        assert!(typed_threshold_pattern("f32", ThresholdMode::LessThan, "NaN", None).is_err());
+        assert!(typed_threshold_pattern("i64", ThresholdMode::Between, "1", None).is_err());
+        let precise =
+            typed_threshold_pattern("i64", ThresholdMode::GreaterThan, "9007199254740993", None)
+                .unwrap();
+        assert!(!precise.matches(&9_007_199_254_740_993_i64.to_le_bytes()));
+        assert!(precise.matches(&9_007_199_254_740_994_i64.to_le_bytes()));
+        let float = typed_threshold_pattern("f32", ThresholdMode::LessThan, "1", None).unwrap();
+        assert!(!float.matches(&f32::NAN.to_le_bytes()));
     }
 
     #[test]
