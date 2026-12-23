@@ -40,6 +40,13 @@ type PointerInspection = {
   finalAddress: string;
   value: string;
 };
+type PointerSearchResult = {
+  candidates: { address: string; offset: string }[];
+  bytesScanned: number;
+  limited: boolean;
+  cancelled: boolean;
+  nextAddress: string | null;
+};
 type Observation = {
   address: string;
   previous: string | null;
@@ -190,6 +197,12 @@ export default function LibraryLab({
   const [pointerType, setPointerType] = useState<ScanType>("i32");
   const [pointerInspection, setPointerInspection] =
     useState<PointerInspection | null>(null);
+  const [pointerTarget, setPointerTarget] = useState("");
+  const [pointerMaxOffset, setPointerMaxOffset] = useState("256");
+  const [pointerSearchStart, setPointerSearchStart] = useState("");
+  const [pointerSearch, setPointerSearch] =
+    useState<PointerSearchResult | null>(null);
+  const [pointerSearchCriteria, setPointerSearchCriteria] = useState("");
   const [resultValue, setResultValue] = useState("");
   const [resultQuery, setResultQuery] = useState("");
   const [comparisonReady, setComparisonReady] = useState(false);
@@ -320,6 +333,7 @@ export default function LibraryLab({
         setUnknownRead("");
         setRegionPage(null);
         setPointerInspection(null);
+        setPointerSearch(null);
         setAddressFilter("");
         setResultPage(0);
         setSelectedAddress("");
@@ -539,6 +553,53 @@ export default function LibraryLab({
       toast.error(String(error));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function searchPointers(startAddress?: string) {
+    if (!process || !acknowledged) return;
+    const targetAddress = pointerTarget.trim().replace(/^0x/i, "");
+    const initialAddress = pointerSearchStart.trim().replace(/^0x/i, "");
+    const maxOffset = Number(pointerMaxOffset);
+    const criteria = JSON.stringify([targetAddress, maxOffset]);
+    if (
+      !/^[\da-fA-F]{1,16}$/.test(targetAddress) ||
+      (initialAddress && !/^[\da-fA-F]{1,16}$/.test(initialAddress)) ||
+      !Number.isInteger(maxOffset) ||
+      maxOffset < 0 ||
+      maxOffset > 4096
+    ) {
+      toast.error(
+        "Enter a hex target and an offset limit from 0 to 4096 bytes",
+      );
+      return;
+    }
+    if (startAddress && pointerSearchCriteria !== criteria) {
+      toast.error("Search criteria changed. Start a new pointer search");
+      return;
+    }
+    setBusy(true);
+    setScanning(true);
+    try {
+      const next = await invoke<PointerSearchResult>(
+        "search_library_pointers",
+        {
+          gameId: process.gameId,
+          pid: process.pid,
+          startTime: process.startTime,
+          targetAddress,
+          maxOffset,
+          startAddress: startAddress ?? (initialAddress || null),
+          acknowledged,
+        },
+      );
+      setPointerSearch(next);
+      setPointerSearchCriteria(criteria);
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+      setScanning(false);
     }
   }
 
@@ -874,6 +935,7 @@ export default function LibraryLab({
               setResult(null);
               setRegionPage(null);
               setPointerInspection(null);
+              setPointerSearch(null);
               setAddressFilter("");
               setResultPage(0);
               setSelectedAddress("");
@@ -974,6 +1036,114 @@ export default function LibraryLab({
                 </tbody>
               </table>
             </div>
+          )}
+        </div>
+      )}
+      {process && acknowledged && (
+        <div className="settings-panel">
+          <h3>Find direct pointers</h3>
+          <p>
+            Search committed private read/write memory for 64-bit pointers to an
+            address, allowing an offset of up to 4096 bytes. Each pass reads at
+            most 64 MiB and shows at most 1,000 candidates. Results are
+            temporary and do not establish a stable pointer path.
+          </p>
+          <div className="lab-controls">
+            <label>
+              Target address (hex)
+              <input
+                value={pointerTarget}
+                disabled={busy}
+                onChange={(event) => {
+                  setPointerTarget(event.target.value);
+                  setPointerSearch(null);
+                }}
+                placeholder={selectedAddress || "7FF6..."}
+              />
+            </label>
+            <label>
+              Maximum offset (bytes)
+              <input
+                type="number"
+                min="0"
+                max="4096"
+                value={pointerMaxOffset}
+                disabled={busy}
+                onChange={(event) => {
+                  setPointerMaxOffset(event.target.value);
+                  setPointerSearch(null);
+                }}
+              />
+            </label>
+            <label>
+              Start address (hex, optional)
+              <input
+                value={pointerSearchStart}
+                disabled={busy}
+                onChange={(event) => setPointerSearchStart(event.target.value)}
+              />
+            </label>
+            <button
+              className="button secondary"
+              disabled={busy || !pointerTarget.trim()}
+              onClick={() => searchPointers()}
+            >
+              Find pointers
+            </button>
+            {selectedAddress && (
+              <button
+                className="button secondary"
+                disabled={busy}
+                onClick={() => {
+                  setPointerTarget(selectedAddress);
+                  setPointerSearch(null);
+                }}
+              >
+                Use selected result
+              </button>
+            )}
+            {scanning && (
+              <button className="button secondary" onClick={cancel}>
+                <Square size={15} /> Stop
+              </button>
+            )}
+          </div>
+          {pointerSearch && (
+            <>
+              <p role="status">
+                {pointerSearch.candidates.length} candidates ·{" "}
+                {pointerSearch.bytesScanned.toLocaleString()} bytes read.
+                {pointerSearch.cancelled && " Search stopped."}
+                {pointerSearch.limited && " Resource limit reached."}
+              </p>
+              {pointerSearch.nextAddress && (
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    searchPointers(pointerSearch.nextAddress ?? undefined)
+                  }
+                >
+                  Search next range
+                </button>
+              )}
+              <div className="lab-results">
+                {pointerSearch.candidates.map((candidate) => (
+                  <button
+                    className="lab-address"
+                    type="button"
+                    key={candidate.address}
+                    onClick={() => {
+                      setPointerBase(candidate.address);
+                      setPointerOffsets(candidate.offset);
+                      setPointerInspection(null);
+                    }}
+                  >
+                    0x{candidate.address} + 0x{candidate.offset}
+                  </button>
+                ))}
+              </div>
+            </>
           )}
         </div>
       )}
