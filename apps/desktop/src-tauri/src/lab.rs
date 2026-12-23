@@ -1812,9 +1812,83 @@ pub fn discard_library_adjustment(state: State<'_, LibraryAdjustmentState>) -> R
     Ok(())
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreOutcome {
+    status: &'static str,
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreAllReport {
+    sandbox: RestoreOutcome,
+    library: RestoreOutcome,
+}
+
+fn restore_outcome(
+    active: Result<bool, String>,
+    restore: impl FnOnce() -> Result<(), String>,
+) -> RestoreOutcome {
+    match active {
+        Ok(false) => RestoreOutcome {
+            status: "not_active",
+            error: None,
+        },
+        Ok(true) => match restore() {
+            Ok(()) => RestoreOutcome {
+                status: "restored",
+                error: None,
+            },
+            Err(error) => RestoreOutcome {
+                status: "failed",
+                error: Some(error),
+            },
+        },
+        Err(error) => RestoreOutcome {
+            status: "failed",
+            error: Some(error),
+        },
+    }
+}
+
+#[tauri::command]
+pub fn restore_all_adjustments(
+    store: State<'_, Store>,
+    sandbox_state: State<'_, AdjustmentState>,
+    library_state: State<'_, LibraryAdjustmentState>,
+) -> RestoreAllReport {
+    let sandbox_active = sandbox_state
+        .0
+        .lock()
+        .map(|active| active.is_some())
+        .map_err(|_| "Sandbox adjustment state is unavailable".to_string());
+    let sandbox = restore_outcome(sandbox_active, || {
+        restore_sandbox_value_inner(&sandbox_state)
+    });
+    let library_active =
+        current_library_adjustment_inner(&library_state).map(|active| active.is_some());
+    let library = restore_outcome(library_active, || {
+        let db = lock(&store)?;
+        restore_library_value_inner(&db, &library_state)
+    });
+    RestoreAllReport { sandbox, library }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn global_restore_reports_each_outcome_without_stopping_at_failure() {
+        let inactive = restore_outcome(Ok(false), || panic!("inactive restore must not run"));
+        assert_eq!(inactive.status, "not_active");
+        let failed = restore_outcome(Ok(true), || Err("value changed".into()));
+        assert_eq!(failed.status, "failed");
+        assert_eq!(failed.error.as_deref(), Some("value changed"));
+        let restored = restore_outcome(Ok(true), || Ok(()));
+        assert_eq!(restored.status, "restored");
+    }
 
     #[test]
     fn exact_match_uses_aligned_i32_values() {

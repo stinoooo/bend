@@ -527,6 +527,7 @@ pub fn run() {
             lab::apply_library_value,
             lab::restore_library_value,
             lab::discard_library_adjustment,
+            lab::restore_all_adjustments,
             steam::discover_steam_candidates,
             steam::inspect_game_build,
             add_game,

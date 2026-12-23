@@ -26,6 +26,11 @@ type Adjustment = {
   original: number;
   replacement: number;
 };
+type RestoreOutcome = {
+  status: "not_active" | "restored" | "failed";
+  error: string | null;
+};
+type RestoreAllReport = { sandbox: RestoreOutcome; library: RestoreOutcome };
 
 export default function SandboxLab() {
   const [processes, setProcesses] = useState<Process[]>([]);
@@ -36,6 +41,10 @@ export default function SandboxLab() {
   const [selectedAddress, setSelectedAddress] = useState("");
   const [replacement, setReplacement] = useState("");
   const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
+  const [restoreReport, setRestoreReport] = useState<RestoreAllReport | null>(
+    null,
+  );
+  const [restoreEpoch, setRestoreEpoch] = useState(0);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
   const process = processes.find(
@@ -165,6 +174,35 @@ export default function SandboxLab() {
     }
   }
 
+  async function restoreAll() {
+    setBusy(true);
+    try {
+      const report = await invoke<RestoreAllReport>("restore_all_adjustments");
+      setRestoreReport(report);
+      setAdjustment(
+        await invoke<Adjustment | null>("current_sandbox_adjustment"),
+      );
+      setRestoreEpoch((epoch) => epoch + 1);
+      if (
+        report.sandbox.status === "failed" ||
+        report.library.status === "failed"
+      ) {
+        toast.error("Some adjustments could not be restored safely");
+      } else if (
+        report.sandbox.status === "restored" ||
+        report.library.status === "restored"
+      ) {
+        toast.success("Active adjustments restored where safe");
+      } else {
+        toast.info("No active adjustments to restore");
+      }
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function discard() {
     if (
       !window.confirm(
@@ -207,6 +245,38 @@ export default function SandboxLab() {
             confirmation; restoration requires the same process and value.
           </p>
         </div>
+      </div>
+      <div className="settings-panel">
+        <div className="lab-controls">
+          <div>
+            <h2>Active adjustments</h2>
+            <p>
+              Restore all active Lab adjustments when their original values can
+              still be verified.
+            </p>
+          </div>
+          <button
+            className="button secondary"
+            disabled={busy || !isTauri()}
+            onClick={restoreAll}
+          >
+            <RotateCcw size={16} /> Restore all active adjustments
+          </button>
+        </div>
+        {restoreReport && (
+          <div role="status">
+            <p>
+              Sandbox: {restoreReport.sandbox.status.replace("_", " ")}
+              {restoreReport.sandbox.error &&
+                ` — ${restoreReport.sandbox.error}`}
+            </p>
+            <p>
+              Library: {restoreReport.library.status.replace("_", " ")}
+              {restoreReport.library.error &&
+                ` — ${restoreReport.library.error}`}
+            </p>
+          </div>
+        )}
       </div>
       <div className="settings-panel">
         <div className="lab-controls">
@@ -354,7 +424,7 @@ export default function SandboxLab() {
           </button>
         </div>
       )}
-      <LibraryLab />
+      <LibraryLab restoreEpoch={restoreEpoch} />
       <TrainerLibrary
         target={
           process && selectedAddress && scannedValue !== null && !adjustment
