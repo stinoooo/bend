@@ -41,7 +41,7 @@ impl GameSaveKind {
             Self::BloodOfRome => ("LOCALAPPDATA", Path::new("BloodofRome/Saved/SaveGames")),
             Self::Defilade => (
                 "APPDATA",
-                Path::new("Godot/app_userdata/Defilade/campaigns"),
+                Path::new("Godot/app_userdata/Defilade/saved_games/game"),
             ),
             Self::Norland => ("LOCALAPPDATA", Path::new("Strategy/saves")),
         };
@@ -53,7 +53,7 @@ impl GameSaveKind {
     fn extension(self) -> &'static str {
         match self {
             Self::BloodOfRome => "sav",
-            Self::Defilade => "json",
+            Self::Defilade => "dsav",
             Self::Norland => "norland",
         }
     }
@@ -106,18 +106,44 @@ fn safe_name<'a>(name: &'a str, extension: &str) -> Result<&'a str, String> {
 fn source(kind: GameSaveKind, name: &str) -> Result<PathBuf, String> {
     let name = safe_name(name, kind.extension())?;
     if !allowed_source_name(kind, name) {
-        return Err("Only observed Defilade campaign saves are supported".into());
+        return Err("Invalid Defilade save name".into());
     }
     let root = kind.directory()?;
-    let path = fs::canonicalize(root.join(name)).map_err(|_| "Save was not found".to_string())?;
-    if path.parent() != Some(root.as_path()) || !path.is_file() {
+    let path = if matches!(kind, GameSaveKind::Defilade) {
+        let (slot, file) = name.split_once('_').ok_or("Invalid Defilade save name")?;
+        root.join(slot).join(file)
+    } else {
+        root.join(name)
+    };
+    let path = fs::canonicalize(path).map_err(|_| "Save was not found".to_string())?;
+    let expected_parent = if matches!(kind, GameSaveKind::Defilade) {
+        let (slot, _) = name.split_once('_').ok_or("Invalid Defilade save name")?;
+        root.join(slot)
+    } else {
+        root
+    };
+    if path.parent() != Some(expected_parent.as_path()) || !path.is_file() {
         return Err("Save is outside the expected game directory".into());
     }
     Ok(path)
 }
 
 fn allowed_source_name(kind: GameSaveKind, name: &str) -> bool {
-    !matches!(kind, GameSaveKind::Defilade) || matches!(name, "front.json" | "defend.json")
+    if !matches!(kind, GameSaveKind::Defilade) {
+        return true;
+    }
+    let Some((slot, file)) = name.split_once('_') else {
+        return false;
+    };
+    slot.len() == 16
+        && slot.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && file.starts_with('g')
+        && file.ends_with(".dsav")
+        && file[1..file.len() - 5].len() <= 3
+        && !file[1..file.len() - 5].is_empty()
+        && file[1..file.len() - 5]
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
 }
 
 fn modified_seconds(path: &Path) -> u64 {
@@ -129,11 +155,7 @@ fn modified_seconds(path: &Path) -> u64 {
 }
 
 fn read_bounded(path: &Path, kind: GameSaveKind) -> Result<Vec<u8>, String> {
-    let limit = if matches!(kind, GameSaveKind::Defilade) {
-        8 * 1024 * 1024
-    } else {
-        MAX_SAVE_BYTES
-    };
+    let limit = MAX_SAVE_BYTES;
     let file = File::open(path).map_err(|error| error.to_string())?;
     let size = file.metadata().map_err(|error| error.to_string())?.len();
     if size == 0 || size > limit {
@@ -165,22 +187,10 @@ fn read_bounded(path: &Path, kind: GameSaveKind) -> Result<Vec<u8>, String> {
             return Err("This is not a recognized Norland save".into());
         }
     }
-    if matches!(kind, GameSaveKind::Defilade) {
-        let document: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|_| "This is not a recognized Defilade campaign save")?;
-        if document.get("version").and_then(serde_json::Value::as_u64) != Some(2)
-            || !document
-                .get("war")
-                .is_some_and(serde_json::Value::is_object)
-            || !document
-                .get("settings")
-                .is_some_and(serde_json::Value::is_object)
-            || !document
-                .get("battle")
-                .is_some_and(serde_json::Value::is_number)
-        {
-            return Err("This is not an observed version 2 Defilade campaign save".into());
-        }
+    if matches!(kind, GameSaveKind::Defilade)
+        && (!bytes.starts_with(b"DFLSAVE1") || bytes.get(8..12) != Some(&[1, 0, 0, 0]))
+    {
+        return Err("This is not an observed version 1 Defilade save".into());
     }
     Ok(bytes)
 }
@@ -236,20 +246,44 @@ fn make_snapshot(directory: &Path, bytes: &[u8], label: &str) -> Result<String, 
     Ok(name)
 }
 
-#[tauri::command]
-pub fn list_game_saves(game: String) -> Result<Vec<GameSaveInfo>, String> {
-    let kind = GameSaveKind::parse(&game)?;
-    let root = kind.directory()?;
-    let mut saves = Vec::new();
+fn candidate_names(kind: GameSaveKind, root: &Path) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
     for entry in fs::read_dir(root)
         .map_err(|error| error.to_string())?
         .take(1000)
     {
         let entry = entry.map_err(|error| error.to_string())?;
-        let name = entry.file_name().to_string_lossy().to_string();
-        if safe_name(&name, kind.extension()).is_err() {
-            continue;
+        let outer = entry.file_name().to_string_lossy().to_string();
+        if matches!(kind, GameSaveKind::Defilade) {
+            if outer.len() != 16 || !outer.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                continue;
+            }
+            let Ok(files) = fs::read_dir(entry.path()) else {
+                continue;
+            };
+            for file in files.take(1000) {
+                let file = file.map_err(|error| error.to_string())?;
+                let name = format!("{outer}_{}", file.file_name().to_string_lossy());
+                if allowed_source_name(kind, &name) {
+                    names.push(name);
+                }
+                if names.len() >= 1000 {
+                    return Ok(names);
+                }
+            }
+        } else if safe_name(&outer, kind.extension()).is_ok() {
+            names.push(outer);
         }
+    }
+    Ok(names)
+}
+
+#[tauri::command]
+pub fn list_game_saves(game: String) -> Result<Vec<GameSaveInfo>, String> {
+    let kind = GameSaveKind::parse(&game)?;
+    let root = kind.directory()?;
+    let mut saves = Vec::new();
+    for name in candidate_names(kind, &root)? {
         let Ok(path) = source(kind, &name) else {
             continue;
         };
@@ -263,7 +297,7 @@ pub fn list_game_saves(game: String) -> Result<Vec<GameSaveInfo>, String> {
             sha256: digest(&bytes),
             format: match kind {
                 GameSaveKind::BloodOfRome => "Unreal GVAS (binary)",
-                GameSaveKind::Defilade => "Defilade campaign v2 (JSON)",
+                GameSaveKind::Defilade => "Defilade save v1 (binary)",
                 GameSaveKind::Norland => "Norland (binary)",
             },
         });
@@ -389,29 +423,36 @@ mod tests {
         assert!(safe_name("../slot.sav", "sav").is_err());
         assert!(safe_name("C:slot.sav", "sav").is_err());
         assert!(safe_name("slot.exe", "sav").is_err());
-        assert!(allowed_source_name(GameSaveKind::Defilade, "front.json"));
+        assert!(allowed_source_name(
+            GameSaveKind::Defilade,
+            "4ed4be858b64efa2_g1.dsav"
+        ));
         assert!(!allowed_source_name(
             GameSaveKind::Defilade,
-            "settings.json"
+            "4ed4be858b64efa2_..dsav"
         ));
     }
 
     #[test]
-    fn defilade_campaign_format_requires_observed_schema() {
-        let path = std::env::temp_dir().join(format!("bend-defilade-{}.json", std::process::id()));
-        fs::write(
-            &path,
-            br#"{"version":2,"war":{},"settings":{},"battle":60}"#,
-        )
-        .unwrap();
+    fn defilade_save_requires_observed_binary_header() {
+        let path = std::env::temp_dir().join(format!("bend-defilade-{}.dsav", std::process::id()));
+        fs::write(&path, b"DFLSAVE1\x01\0\0\0payload").unwrap();
         assert!(read_bounded(&path, GameSaveKind::Defilade).is_ok());
-        fs::write(
-            &path,
-            br#"{"version":3,"war":{},"settings":{},"battle":60}"#,
-        )
-        .unwrap();
+        fs::write(&path, b"DFLSAVE1\x02\0\0\0payload").unwrap();
         assert!(read_bounded(&path, GameSaveKind::Defilade).is_err());
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn defilade_save_discovery_uses_slot_and_file_name() {
+        let root = std::env::temp_dir().join(format!("bend-defilade-list-{}", std::process::id()));
+        let slot = root.join("4ed4be858b64efa2");
+        fs::create_dir_all(&slot).unwrap();
+        fs::write(slot.join("g1.dsav"), b"DFLSAVE1\x01\0\0\0payload").unwrap();
+        fs::write(slot.join("other.json"), b"{}").unwrap();
+        let names = candidate_names(GameSaveKind::Defilade, &root).unwrap();
+        assert_eq!(names, ["4ed4be858b64efa2_g1.dsav"]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
