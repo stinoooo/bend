@@ -33,6 +33,7 @@ use windows_sys::Win32::{
 const MAX_SANDBOX_SCAN_BYTES: usize = 64 * 1024 * 1024;
 const MAX_LIBRARY_SCAN_BYTES: usize = 512 * 1024 * 1024;
 const MAX_UNKNOWN_SCAN_BYTES: usize = 4 * 1024 * 1024;
+const MAX_POINTER_SCAN_BYTES: usize = 64 * 1024 * 1024;
 const MAX_RESULTS: usize = 1000;
 const MAX_REGION_PAGE: usize = 100;
 const MAX_REGIONS: usize = 20_000;
@@ -100,6 +101,23 @@ pub struct PointerInspection {
     steps: Vec<PointerStep>,
     final_address: String,
     value: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointerCandidate {
+    address: String,
+    offset: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointerSearchResult {
+    candidates: Vec<PointerCandidate>,
+    bytes_scanned: usize,
+    limited: bool,
+    cancelled: bool,
+    next_address: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1844,6 +1862,219 @@ pub fn inspect_library_pointer_chain(
     })
 }
 
+fn collect_pointer_candidates(
+    base: usize,
+    bytes: &[u8],
+    target: usize,
+    max_offset: usize,
+    candidates: &mut Vec<PointerCandidate>,
+) -> usize {
+    for (index, chunk) in bytes.as_chunks::<8>().0.iter().enumerate() {
+        if candidates.len() >= MAX_RESULTS {
+            return index * 8;
+        }
+        let pointer = usize::from_le_bytes(*chunk);
+        if pointer == 0 {
+            continue;
+        }
+        if let Some(offset) = target.checked_sub(pointer) {
+            if offset <= max_offset {
+                candidates.push(PointerCandidate {
+                    address: format!("{:X}", base + index * 8),
+                    offset: format!("{offset:X}"),
+                });
+                if candidates.len() >= MAX_RESULTS {
+                    return (index + 1) * 8;
+                }
+            }
+        }
+    }
+    bytes.len() / 8 * 8
+}
+
+fn search_pointer_target(
+    pid: u32,
+    start_time: u64,
+    stored_path: &str,
+    target: usize,
+    max_offset: usize,
+    start_address: usize,
+    cancel: &AtomicBool,
+) -> Result<PointerSearchResult, String> {
+    let identity = verify_identity(pid, start_time, Some(stored_path))?;
+    let handle = ProcessHandle::open(pid)?;
+    let started = Instant::now();
+    let mut address = start_address;
+    let mut regions = 0;
+    let mut bytes_scanned = 0;
+    let mut candidates = Vec::new();
+    let mut limited = false;
+    let mut next_address = None;
+    while regions < MAX_REGIONS && !cancel.load(Ordering::Relaxed) {
+        if bytes_scanned >= MAX_POINTER_SCAN_BYTES
+            || candidates.len() >= MAX_RESULTS
+            || started.elapsed() > MAX_DURATION
+        {
+            limited = true;
+            next_address = Some(format!("{address:X}"));
+            break;
+        }
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: info is writable and the owned handle is valid; invalid addresses return zero.
+        let size = unsafe {
+            VirtualQueryEx(
+                handle.0,
+                address as *const c_void,
+                &mut info,
+                size_of::<MEMORY_BASIC_INFORMATION>(),
+            )
+        };
+        if size == 0 {
+            break;
+        }
+        regions += 1;
+        let base = info.BaseAddress as usize;
+        let next = base.saturating_add(info.RegionSize);
+        if next <= address {
+            break;
+        }
+        let region_start = address;
+        address = next;
+        if info.State != MEM_COMMIT
+            || info.Type != MEM_PRIVATE
+            || info.Protect & (PAGE_GUARD | PAGE_NOACCESS) != 0
+            || info.Protect & PAGE_READWRITE == 0
+        {
+            continue;
+        }
+        let mut offset = region_start.saturating_sub(base);
+        offset = offset.saturating_add((8 - (base + offset) % 8) % 8);
+        while offset
+            .checked_add(8)
+            .is_some_and(|end| end <= info.RegionSize)
+            && bytes_scanned < MAX_POINTER_SCAN_BYTES
+            && candidates.len() < MAX_RESULTS
+            && started.elapsed() <= MAX_DURATION
+            && !cancel.load(Ordering::Relaxed)
+        {
+            let count = CHUNK_BYTES
+                .min(info.RegionSize - offset)
+                .min(MAX_POINTER_SCAN_BYTES - bytes_scanned);
+            if count < 8 {
+                break;
+            }
+            let mut buffer = vec![0u8; count];
+            let actual = handle.read(base + offset, &mut buffer);
+            let consumed = if actual >= 8 {
+                let consumed = collect_pointer_candidates(
+                    base + offset,
+                    &buffer[..actual],
+                    target,
+                    max_offset,
+                    &mut candidates,
+                );
+                bytes_scanned += actual;
+                consumed
+            } else {
+                count
+            };
+            offset += if candidates.len() >= MAX_RESULTS {
+                consumed
+            } else {
+                count
+            };
+        }
+        if offset
+            .checked_add(8)
+            .is_some_and(|end| end <= info.RegionSize)
+            && !cancel.load(Ordering::Relaxed)
+        {
+            limited = true;
+            next_address = Some(format!("{:X}", base + offset));
+            break;
+        }
+    }
+    if verify_identity(pid, start_time, Some(stored_path))? != identity {
+        return Err("The selected process changed during pointer search".into());
+    }
+    if regions >= MAX_REGIONS {
+        limited = true;
+        next_address.get_or_insert_with(|| format!("{address:X}"));
+    }
+    Ok(PointerSearchResult {
+        candidates,
+        bytes_scanned,
+        limited,
+        cancelled: cancel.load(Ordering::Relaxed),
+        next_address: if cancel.load(Ordering::Relaxed) {
+            None
+        } else {
+            next_address
+        },
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn search_library_pointers(
+    store: State<'_, Store>,
+    control: State<'_, ScanControl>,
+    game_id: i64,
+    pid: u32,
+    start_time: u64,
+    target_address: String,
+    max_offset: u32,
+    start_address: Option<String>,
+    acknowledged: bool,
+) -> Result<PointerSearchResult, String> {
+    if !acknowledged {
+        return Err("Confirm this is an eligible single-player session".into());
+    }
+    if max_offset > 4096 {
+        return Err("Maximum pointer offset must be at most 4096 bytes".into());
+    }
+    let target = parse_address(&target_address)?;
+    let start = start_address
+        .as_deref()
+        .map(parse_address)
+        .transpose()?
+        .unwrap_or(0);
+    let stored_path = {
+        let db = lock(&store)?;
+        game_executable(&db, game_id)?
+    };
+    registered_process(pid, start_time, &stored_path)?;
+    let cancel = Arc::new(AtomicBool::new(false));
+    {
+        let mut active = control
+            .0
+            .lock()
+            .map_err(|_| "Scan control is unavailable")?;
+        if active.is_some() {
+            return Err("A scan is already running".into());
+        }
+        *active = Some(Arc::clone(&cancel));
+    }
+    let outcome = tauri::async_runtime::spawn_blocking(move || {
+        search_pointer_target(
+            pid,
+            start_time,
+            &stored_path,
+            target,
+            max_offset as usize,
+            start,
+            &cancel,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string());
+    *control
+        .0
+        .lock()
+        .map_err(|_| "Scan control is unavailable")? = None;
+    outcome?
+}
+
 fn valid_note_text(value: &str, max_chars: usize) -> bool {
     !value.is_empty()
         && value == value.trim()
@@ -2574,6 +2805,48 @@ mod tests {
         .unwrap();
         assert_eq!(resolved, value_address);
         assert_eq!(handle.read_i32(resolved).unwrap(), *value);
+    }
+
+    #[test]
+    fn pointer_search_finds_aligned_pointer_with_bounded_offset() {
+        let mut bytes = vec![0u8; 32];
+        bytes[8..16].copy_from_slice(&0x1FF0usize.to_le_bytes());
+        bytes[16..24].copy_from_slice(&0x2001usize.to_le_bytes());
+        let mut candidates = Vec::new();
+        let consumed = collect_pointer_candidates(0x1000, &bytes, 0x2000, 0x20, &mut candidates);
+        assert_eq!(consumed, 32);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].address, "1008");
+        assert_eq!(candidates[0].offset, "10");
+    }
+
+    #[test]
+    fn pointer_search_finds_live_pointer_without_modifying_target() {
+        let value = Box::new(439_041_101i32);
+        let target = (&*value as *const i32) as usize;
+        let pointer = Box::new(target);
+        let source = (&*pointer as *const usize) as usize;
+        let system = process_identity_system(std::process::id()).unwrap();
+        let process = system.process(Pid::from_u32(std::process::id())).unwrap();
+        let path = fs::canonicalize(process.exe().unwrap())
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        let result = search_pointer_target(
+            std::process::id(),
+            process.start_time(),
+            &path,
+            target,
+            0,
+            source,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(result
+            .candidates
+            .iter()
+            .any(|item| item.address == format!("{source:X}") && item.offset == "0"));
+        assert_eq!(*value, 439_041_101);
     }
     #[test]
     fn address_note_text_rejects_control_characters_and_long_labels() {
