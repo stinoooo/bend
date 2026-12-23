@@ -17,7 +17,8 @@ type ScanResult = {
   cancelled: boolean;
   nextAddress: string | null;
 };
-type ScanType = "u8" | "i16" | "i32" | "i64" | "f32" | "f64" | "utf8" | "hex";
+type ScanType =
+  "u8" | "i16" | "i32" | "i64" | "f32" | "f64" | "utf8" | "hex" | "aob";
 const scanLabels: Record<ScanType, string> = {
   u8: "Byte (unsigned)",
   i16: "Signed 16-bit integer",
@@ -27,6 +28,7 @@ const scanLabels: Record<ScanType, string> = {
   f64: "64-bit double",
   utf8: "UTF-8 text",
   hex: "Hex bytes",
+  aob: "Byte pattern",
 };
 
 function validScanValue(type: ScanType, raw: string): boolean {
@@ -40,6 +42,14 @@ function validScanValue(type: ScanType, raw: string): boolean {
       compact.length <= 128 &&
       compact.length % 2 === 0 &&
       /^[\da-fA-F]+$/.test(compact)
+    );
+  }
+  if (type === "aob") {
+    const tokens = value.split(/\s+/);
+    return (
+      tokens.length <= 64 &&
+      tokens.some((token) => token !== "??") &&
+      tokens.every((token) => token === "??" || /^[\da-fA-F]{2}$/.test(token))
     );
   }
   if (type === "f32" || type === "f64") {
@@ -457,9 +467,17 @@ export default function LibraryLab() {
           <input
             type="text"
             inputMode={
-              scanType === "utf8" || scanType === "hex" ? "text" : "decimal"
+              scanType === "utf8" || scanType === "hex" || scanType === "aob"
+                ? "text"
+                : "decimal"
             }
-            placeholder={scanType === "hex" ? "DE AD BE EF" : undefined}
+            placeholder={
+              scanType === "hex"
+                ? "DE AD BE EF"
+                : scanType === "aob"
+                  ? "48 8B ?? 90"
+                  : undefined
+            }
             value={value}
             disabled={busy}
             onChange={(event) => setValue(event.target.value)}
