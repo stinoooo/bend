@@ -18,6 +18,7 @@ type ScanResult = {
   cancelled: boolean;
   nextAddress: string | null;
 };
+type UnknownScanResult = ScanResult & { candidateCount: number };
 type MemoryRegionPage = {
   regions: {
     base: string;
@@ -155,6 +156,15 @@ export default function LibraryLab({
   const [selected, setSelected] = useState("");
   const [value, setValue] = useState("");
   const [scanType, setScanType] = useState<ScanType>("i32");
+  const [unknownType, setUnknownType] = useState<ScanType>("i32");
+  const [unknownStart, setUnknownStart] = useState("");
+  const [unknownMode, setUnknownMode] = useState<ComparisonMode>("changed");
+  const [unknownExact, setUnknownExact] = useState("");
+  const [unknownResult, setUnknownResult] = useState<UnknownScanResult | null>(
+    null,
+  );
+  const [unknownAddress, setUnknownAddress] = useState("");
+  const [unknownRead, setUnknownRead] = useState("");
   const [scanMode, setScanMode] = useState<ScanMode>("exact");
   const [upperValue, setUpperValue] = useState("");
   const [comparisonMode, setComparisonMode] =
@@ -290,6 +300,9 @@ export default function LibraryLab({
         setSelected("");
         setAddressNotes([]);
         setResult(null);
+        setUnknownResult(null);
+        setUnknownAddress("");
+        setUnknownRead("");
         setRegionPage(null);
         setAddressFilter("");
         setResultPage(0);
@@ -471,6 +484,129 @@ export default function LibraryLab({
       }));
     } catch (error) {
       setObservation(null);
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function captureUnknown() {
+    if (!process || !acknowledged) return;
+    const startAddress = unknownStart.trim().replace(/^0x/i, "");
+    if (startAddress && !/^[\da-fA-F]{1,16}$/.test(startAddress)) {
+      toast.error("Enter a hexadecimal start address of up to 16 digits");
+      return;
+    }
+    setBusy(true);
+    setScanning(true);
+    try {
+      const next = await invoke<UnknownScanResult>("scan_library_unknown", {
+        gameId: process.gameId,
+        pid: process.pid,
+        startTime: process.startTime,
+        valueType: unknownType,
+        startAddress: startAddress || null,
+      });
+      if (!next.cancelled) {
+        setUnknownResult(next);
+        setUnknownAddress("");
+        setUnknownRead("");
+      }
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+      setScanning(false);
+    }
+  }
+
+  async function refineUnknown() {
+    if (!process || !acknowledged || !unknownResult) return;
+    setBusy(true);
+    setScanning(true);
+    try {
+      const next = await invoke<UnknownScanResult>("refine_library_unknown", {
+        gameId: process.gameId,
+        pid: process.pid,
+        startTime: process.startTime,
+        valueType: unknownType,
+        mode: unknownMode,
+      });
+      setUnknownResult(next);
+      setUnknownAddress("");
+      setUnknownRead("");
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+      setScanning(false);
+    }
+  }
+
+  async function refineUnknownExact() {
+    if (!process || !acknowledged || !unknownResult) return;
+    if (!validScanValue(unknownType, unknownExact)) {
+      toast.error(
+        `Enter a valid ${scanLabels[unknownType].toLowerCase()} value`,
+      );
+      return;
+    }
+    setBusy(true);
+    setScanning(true);
+    try {
+      const next = await invoke<UnknownScanResult>(
+        "refine_library_unknown_exact",
+        {
+          gameId: process.gameId,
+          pid: process.pid,
+          startTime: process.startTime,
+          valueType: unknownType,
+          value: unknownExact.trim(),
+        },
+      );
+      setUnknownResult(next);
+      setUnknownAddress("");
+      setUnknownRead("");
+      setScanType(unknownType);
+      setScanMode("exact");
+      setValue(unknownExact.trim());
+      setResultValue(unknownExact.trim());
+      setResult({ ...next, nextAddress: null });
+      setResultQuery(
+        JSON.stringify([unknownType, null, unknownExact.trim(), null]),
+      );
+      setScannedValue(unknownType === "i32" ? Number(unknownExact) : null);
+      setComparisonReady(true);
+      setLastComparison(null);
+      setSelectedAddress("");
+      setAddressFilter("");
+      setResultPage(0);
+      toast.success(
+        "Exact matches are now available in the standard results below",
+      );
+    } catch (error) {
+      toast.error(String(error));
+    } finally {
+      setBusy(false);
+      setScanning(false);
+    }
+  }
+
+  async function readUnknownAddress() {
+    if (!process || !acknowledged || !unknownAddress) return;
+    setBusy(true);
+    try {
+      const current = await invoke<string>("read_library_scan_value", {
+        gameId: process.gameId,
+        pid: process.pid,
+        startTime: process.startTime,
+        valueType: unknownType,
+        scanValue: "0",
+        address: unknownAddress,
+      });
+      setUnknownRead(current);
+    } catch (error) {
+      setUnknownRead("");
       toast.error(String(error));
     } finally {
       setBusy(false);
@@ -678,6 +814,9 @@ export default function LibraryLab({
             disabled={busy}
             onChange={(event) => {
               setSelected(event.target.value);
+              setUnknownResult(null);
+              setUnknownAddress("");
+              setUnknownRead("");
               setAddressNotes([]);
               setNoteRead(null);
               setResult(null);
@@ -779,6 +918,151 @@ export default function LibraryLab({
                 </tbody>
               </table>
             </div>
+          )}
+        </div>
+      )}
+      {process && acknowledged && (
+        <div className="settings-panel">
+          <h3>Unknown initial value</h3>
+          <p>
+            Capture up to 4 MiB of numeric memory from a hexadecimal start
+            address, then compare the same process session. The first 1,000
+            candidates are shown; an exact refine moves matches into the
+            standard results.
+          </p>
+          <div className="lab-controls">
+            <label>
+              Value type
+              <select
+                value={unknownType}
+                disabled={busy}
+                onChange={(event) => {
+                  setUnknownType(event.target.value as ScanType);
+                  setUnknownResult(null);
+                  setUnknownAddress("");
+                }}
+              >
+                {numericScanTypes.map((type) => (
+                  <option key={type} value={type}>
+                    {scanLabels[type]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              Start address (hex, optional)
+              <input
+                value={unknownStart}
+                maxLength={18}
+                onChange={(event) => setUnknownStart(event.target.value)}
+                placeholder="0 or region base"
+              />
+            </label>
+            <button
+              className="button secondary"
+              disabled={busy}
+              onClick={captureUnknown}
+            >
+              Capture baseline
+            </button>
+            {scanning && (
+              <button className="button secondary" onClick={cancel}>
+                <Square size={15} /> Stop
+              </button>
+            )}
+          </div>
+          {unknownResult && (
+            <>
+              <div className="lab-controls">
+                <label>
+                  Compare with baseline
+                  <select
+                    value={unknownMode}
+                    disabled={busy}
+                    onChange={(event) =>
+                      setUnknownMode(event.target.value as ComparisonMode)
+                    }
+                  >
+                    {(Object.keys(comparisonLabels) as ComparisonMode[]).map(
+                      (mode) => (
+                        <option key={mode} value={mode}>
+                          {comparisonLabels[mode]}
+                        </option>
+                      ),
+                    )}
+                  </select>
+                </label>
+                <button
+                  className="button secondary"
+                  disabled={busy || !unknownResult.candidateCount}
+                  onClick={refineUnknown}
+                >
+                  Refine unknown scan
+                </button>
+              </div>
+              <div className="lab-controls">
+                <label>
+                  Exact value after comparison
+                  <input
+                    value={unknownExact}
+                    onChange={(event) => setUnknownExact(event.target.value)}
+                    placeholder={scanLabels[unknownType]}
+                  />
+                </label>
+                <button
+                  className="button secondary"
+                  disabled={
+                    busy ||
+                    !unknownResult.candidateCount ||
+                    !unknownExact.trim()
+                  }
+                  onClick={refineUnknownExact}
+                >
+                  Exact refine into standard results
+                </button>
+              </div>
+              <p role="status">
+                {unknownResult.candidateCount.toLocaleString()} candidates ·{" "}
+                {unknownResult.bytesScanned.toLocaleString()} bytes read this
+                pass.
+                {unknownResult.limited && " Resource or display limit reached."}
+                {unknownResult.nextAddress &&
+                  ` Next start address: 0x${unknownResult.nextAddress}.`}
+              </p>
+              {unknownResult.addresses.length > 0 && (
+                <div className="lab-results">
+                  {unknownResult.addresses.map((address) => (
+                    <button
+                      className={`lab-address ${unknownAddress === address ? "selected" : ""}`}
+                      type="button"
+                      key={address}
+                      onClick={() => {
+                        setUnknownAddress(address);
+                        setUnknownRead("");
+                      }}
+                    >
+                      0x{address}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {unknownAddress && (
+                <div className="lab-controls">
+                  <button
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={readUnknownAddress}
+                  >
+                    <RefreshCw size={15} /> Read selected value
+                  </button>
+                  {unknownRead && (
+                    <span>
+                      0x{unknownAddress} · {unknownRead}
+                    </span>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       )}
