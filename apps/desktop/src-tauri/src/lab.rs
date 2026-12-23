@@ -13,7 +13,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tauri::State;
 use windows_sys::Win32::{
     Foundation::{CloseHandle, HANDLE},
@@ -140,8 +140,18 @@ pub struct AppliedLibraryAdjustment {
 #[derive(Default)]
 pub struct LibraryAdjustmentState(Mutex<Option<AppliedLibraryAdjustment>>);
 
+fn process_identity_system(pid: u32) -> Result<System, String> {
+    let mut system = System::new().map_err(|error| error.to_string())?;
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
+        false,
+        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
+    );
+    Ok(system)
+}
+
 fn sandbox_process(pid: u32, start_time: u64) -> Result<SandboxProcess, String> {
-    let system = System::new_all().map_err(|error| error.to_string())?;
+    let system = process_identity_system(pid)?;
     let process = system
         .process(Pid::from_u32(pid))
         .ok_or("Sandbox process is no longer running")?;
@@ -220,7 +230,7 @@ fn registered_process(pid: u32, start_time: u64, stored_path: &str) -> Result<St
     {
         return Err("This executable is not eligible for memory inspection".into());
     }
-    let system = System::new_all().map_err(|error| error.to_string())?;
+    let system = process_identity_system(pid)?;
     let process = system
         .process(Pid::from_u32(pid))
         .ok_or("The selected game process is no longer running")?;
@@ -1893,6 +1903,22 @@ mod tests {
         let start_time = system.process(Pid::from_u32(pid)).unwrap().start_time();
         assert!(same_process_instance(pid, start_time).unwrap());
         assert!(!same_process_instance(pid, start_time + 1).unwrap());
+    }
+
+    #[test]
+    fn targeted_process_refresh_includes_executable_identity() {
+        let pid = std::process::id();
+        let system = process_identity_system(pid).unwrap();
+        let process = system.process(Pid::from_u32(pid)).unwrap();
+        assert!(process.start_time() > 0);
+        assert_eq!(
+            fs::canonicalize(process.exe().unwrap()).unwrap(),
+            fs::canonicalize(std::env::current_exe().unwrap()).unwrap()
+        );
+        assert!(process_identity_system(u32::MAX)
+            .unwrap()
+            .process(Pid::from_u32(u32::MAX))
+            .is_none());
     }
 
     #[test]
