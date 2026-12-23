@@ -107,6 +107,8 @@ export default function LibraryLab() {
   const [selectedAddress, setSelectedAddress] = useState("");
   const [replacement, setReplacement] = useState("");
   const [adjustment, setAdjustment] = useState<Adjustment | null>(null);
+  const activeAdjustmentPid = adjustment?.pid;
+  const activeAdjustmentStartTime = adjustment?.startTime;
   const [trainers, setTrainers] = useState<Trainer[]>([]);
   const [busy, setBusy] = useState(false);
   const [scanning, setScanning] = useState(false);
@@ -150,6 +152,21 @@ export default function LibraryLab() {
       .catch((error) => toast.error(String(error)));
   }, []);
 
+  useEffect(() => {
+    if (
+      !isTauri() ||
+      activeAdjustmentPid === undefined ||
+      activeAdjustmentStartTime === undefined
+    )
+      return;
+    const timer = window.setInterval(() => {
+      void invoke<Adjustment | null>("current_library_adjustment")
+        .then(setAdjustment)
+        .catch(() => undefined);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [activeAdjustmentPid, activeAdjustmentStartTime]);
+
   async function refresh() {
     if (!isTauri()) {
       toast.error("Process scanning is available in the Windows desktop app");
@@ -159,6 +176,9 @@ export default function LibraryLab() {
     try {
       const found = await invoke<LibraryProcess[]>("list_library_processes");
       setProcesses(found);
+      setAdjustment(
+        await invoke<Adjustment | null>("current_library_adjustment"),
+      );
       if (
         !found.some(
           (item) => `${item.gameId}:${item.pid}:${item.startTime}` === selected,
