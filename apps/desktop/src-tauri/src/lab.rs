@@ -1073,10 +1073,25 @@ pub fn discard_sandbox_adjustment(state: State<'_, AdjustmentState>) -> Result<(
 pub fn current_library_adjustment(
     state: State<'_, LibraryAdjustmentState>,
 ) -> Result<Option<AppliedLibraryAdjustment>, String> {
-    let active = state
+    current_library_adjustment_inner(&state)
+}
+
+fn current_library_adjustment_inner(
+    state: &LibraryAdjustmentState,
+) -> Result<Option<AppliedLibraryAdjustment>, String> {
+    let mut active = state
         .0
         .lock()
         .map_err(|_| "Adjustment state is unavailable")?;
+    if let Some(adjustment) = active.as_ref() {
+        let system = System::new_all().map_err(|error| error.to_string())?;
+        let same_process = system
+            .process(Pid::from_u32(adjustment.pid))
+            .is_some_and(|process| process.start_time() == adjustment.start_time);
+        if !same_process {
+            *active = None;
+        }
+    }
     Ok(active.clone())
 }
 
@@ -1318,6 +1333,19 @@ mod tests {
         assert_eq!(handle.read_i32(address).unwrap(), 42);
         handle.write_i32(address, 0x1234_5678).unwrap();
         assert_eq!(handle.read_i32(address).unwrap(), 0x1234_5678);
+    }
+
+    #[test]
+    fn clears_adjustment_after_target_process_exits() {
+        let state = LibraryAdjustmentState(Mutex::new(Some(AppliedLibraryAdjustment {
+            game_id: 1,
+            pid: u32::MAX,
+            start_time: 1,
+            address: "1000".into(),
+            original: 10,
+            replacement: 20,
+        })));
+        assert!(current_library_adjustment_inner(&state).unwrap().is_none());
     }
 
     #[test]
