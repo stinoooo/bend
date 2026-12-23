@@ -328,15 +328,38 @@ impl Drop for ProcessHandle {
     }
 }
 
-fn matching_addresses(
-    base: usize,
-    bytes: &[u8],
-    needle: &[u8],
+struct ScanPattern {
+    bytes: Vec<u8>,
+    required: Vec<bool>,
     alignment: usize,
-    out: &mut Vec<String>,
-) {
-    for (offset, window) in bytes.windows(needle.len()).enumerate() {
-        if (base + offset).is_multiple_of(alignment) && window == needle {
+    is_exact: bool,
+}
+
+impl ScanPattern {
+    fn exact(bytes: &[u8], alignment: usize) -> Self {
+        Self {
+            bytes: bytes.to_vec(),
+            required: vec![true; bytes.len()],
+            alignment,
+            is_exact: true,
+        }
+    }
+
+    fn matches(&self, candidate: &[u8]) -> bool {
+        if self.is_exact {
+            return candidate == self.bytes;
+        }
+        self.bytes
+            .iter()
+            .zip(&self.required)
+            .zip(candidate)
+            .all(|((&expected, &required), &actual)| !required || expected == actual)
+    }
+}
+
+fn matching_addresses(base: usize, bytes: &[u8], pattern: &ScanPattern, out: &mut Vec<String>) {
+    for (offset, window) in bytes.windows(pattern.bytes.len()).enumerate() {
+        if (base + offset).is_multiple_of(pattern.alignment) && pattern.matches(window) {
             out.push(format!("{:X}", base + offset));
             if out.len() >= MAX_RESULTS {
                 break;
@@ -349,17 +372,16 @@ fn match_chunk(
     base: usize,
     bytes: &[u8],
     prior: &[u8],
-    needle: &[u8],
-    alignment: usize,
+    pattern: &ScanPattern,
     out: &mut Vec<String>,
 ) -> Vec<u8> {
     let mut chunk = Vec::with_capacity(prior.len() + bytes.len());
     chunk.extend_from_slice(prior);
     chunk.extend_from_slice(bytes);
-    if chunk.len() >= needle.len() {
-        matching_addresses(base - prior.len(), &chunk, needle, alignment, out);
+    if chunk.len() >= pattern.bytes.len() {
+        matching_addresses(base - prior.len(), &chunk, pattern, out);
     }
-    chunk[chunk.len().saturating_sub(needle.len() - 1)..].to_vec()
+    chunk[chunk.len().saturating_sub(pattern.bytes.len() - 1)..].to_vec()
 }
 
 pub(crate) fn scan(
@@ -395,27 +417,24 @@ fn scan_pattern_target(
     cancel: &AtomicBool,
     stored_path: Option<&str>,
 ) -> Result<ScanResult, String> {
-    scan_pattern_target_from(
-        pid,
-        start_time,
-        needle,
-        cancel,
-        stored_path,
-        0,
-        needle.len(),
-    )
+    let pattern = ScanPattern::exact(needle, needle.len());
+    scan_pattern_target_from(pid, start_time, &pattern, cancel, stored_path, 0)
 }
 
 fn scan_pattern_target_from(
     pid: u32,
     start_time: u64,
-    needle: &[u8],
+    pattern: &ScanPattern,
     cancel: &AtomicBool,
     stored_path: Option<&str>,
     start_address: usize,
-    alignment: usize,
 ) -> Result<ScanResult, String> {
-    if needle.is_empty() || needle.len() > 64 || alignment == 0 {
+    if pattern.bytes.is_empty()
+        || pattern.bytes.len() > 64
+        || pattern.required.len() != pattern.bytes.len()
+        || !pattern.required.contains(&true)
+        || pattern.alignment == 0
+    {
         return Err("Unsupported scan value size".into());
     }
     let identity = verify_identity(pid, start_time, stored_path)?;
@@ -490,8 +509,7 @@ fn scan_pattern_target_from(
                     base + offset,
                     &buffer[..actual],
                     &overlap,
-                    needle,
-                    alignment,
+                    pattern,
                     &mut addresses,
                 );
                 overlap = if actual == count {
@@ -507,7 +525,7 @@ fn scan_pattern_target_from(
         }
         if offset < info.RegionSize && !cancel.load(Ordering::Relaxed) {
             limited = true;
-            resume_address = Some(base + offset.saturating_sub(needle.len() - 1));
+            resume_address = Some(base + offset.saturating_sub(pattern.bytes.len() - 1));
             break;
         }
     }
@@ -645,6 +663,42 @@ fn typed_alignment(value_type: &str, width: usize) -> usize {
     }
 }
 
+fn typed_scan_pattern(value_type: &str, value: &str) -> Result<ScanPattern, String> {
+    if value_type == "aob" {
+        let tokens: Vec<&str> = value.split_ascii_whitespace().collect();
+        if tokens.is_empty() || tokens.len() > 64 {
+            return Err("Enter 1 to 64 space-separated pattern bytes".into());
+        }
+        let mut bytes = Vec::with_capacity(tokens.len());
+        let mut required = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if token == "??" {
+                bytes.push(0);
+                required.push(false);
+            } else if token.len() == 2 && token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                bytes.push(u8::from_str_radix(token, 16).map_err(|_| "Invalid pattern byte")?);
+                required.push(true);
+            } else {
+                return Err("Use two hexadecimal digits or ?? for each pattern byte".into());
+            }
+        }
+        if !required.contains(&true) {
+            return Err("A pattern needs at least one concrete byte".into());
+        }
+        return Ok(ScanPattern {
+            bytes,
+            is_exact: !required.contains(&false),
+            required,
+            alignment: 1,
+        });
+    }
+    let bytes = typed_value_bytes(value_type, value)?;
+    Ok(ScanPattern::exact(
+        &bytes,
+        typed_alignment(value_type, bytes.len()),
+    ))
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TypedScanRequest {
@@ -662,8 +716,7 @@ pub async fn scan_library_typed(
     control: State<'_, ScanControl>,
     request: TypedScanRequest,
 ) -> Result<ScanResult, String> {
-    let needle = typed_value_bytes(&request.value_type, &request.value)?;
-    let alignment = typed_alignment(&request.value_type, needle.len());
+    let pattern = typed_scan_pattern(&request.value_type, &request.value)?;
     let start_address = request
         .start_address
         .as_deref()
@@ -690,11 +743,10 @@ pub async fn scan_library_typed(
         scan_pattern_target_from(
             request.pid,
             request.start_time,
-            &needle,
+            &pattern,
             &cancel,
             Some(&stored_path),
             start_address,
-            alignment,
         )
     })
     .await
@@ -716,20 +768,12 @@ pub fn refine_library_typed(
     value: String,
     addresses: Vec<String>,
 ) -> Result<ScanResult, String> {
-    let needle = typed_value_bytes(&value_type, &value)?;
-    let alignment = typed_alignment(&value_type, needle.len());
+    let pattern = typed_scan_pattern(&value_type, &value)?;
     let stored_path = {
         let db = lock(&store)?;
         game_executable(&db, game_id)?
     };
-    refine_pattern_target_aligned(
-        pid,
-        start_time,
-        &needle,
-        alignment,
-        addresses,
-        Some(&stored_path),
-    )
+    refine_scan_pattern_target(pid, start_time, &pattern, addresses, Some(&stored_path))
 }
 
 #[tauri::command]
@@ -884,25 +928,23 @@ fn refine_pattern_target(
     addresses: Vec<String>,
     stored_path: Option<&str>,
 ) -> Result<ScanResult, String> {
-    refine_pattern_target_aligned(
-        pid,
-        start_time,
-        needle,
-        needle.len(),
-        addresses,
-        stored_path,
-    )
+    let pattern = ScanPattern::exact(needle, needle.len());
+    refine_scan_pattern_target(pid, start_time, &pattern, addresses, stored_path)
 }
 
-fn refine_pattern_target_aligned(
+fn refine_scan_pattern_target(
     pid: u32,
     start_time: u64,
-    needle: &[u8],
-    alignment: usize,
+    pattern: &ScanPattern,
     addresses: Vec<String>,
     stored_path: Option<&str>,
 ) -> Result<ScanResult, String> {
-    if needle.is_empty() || needle.len() > 64 || alignment == 0 {
+    if pattern.bytes.is_empty()
+        || pattern.bytes.len() > 64
+        || pattern.required.len() != pattern.bytes.len()
+        || !pattern.required.contains(&true)
+        || pattern.alignment == 0
+    {
         return Err("Unsupported scan value size".into());
     }
     if addresses.len() > MAX_RESULTS {
@@ -915,13 +957,13 @@ fn refine_pattern_target_aligned(
     for text in addresses {
         let address = usize::from_str_radix(&text, 16).map_err(|_| "Invalid scan address")?;
         let mut bytes = [0u8; 64];
-        let actual = if address.is_multiple_of(alignment) {
-            handle.read(address, &mut bytes[..needle.len()])
+        let actual = if address.is_multiple_of(pattern.alignment) {
+            handle.read(address, &mut bytes[..pattern.bytes.len()])
         } else {
             0
         };
         bytes_scanned += actual;
-        if actual == needle.len() && &bytes[..actual] == needle {
+        if actual == pattern.bytes.len() && pattern.matches(&bytes[..actual]) {
             result.push(text);
         }
     }
@@ -1228,8 +1270,7 @@ mod tests {
         matching_addresses(
             0x1000,
             &[7, 0, 0, 0, 0, 7, 0, 0, 7, 0, 0, 0],
-            &7i32.to_le_bytes(),
-            4,
+            &ScanPattern::exact(&7i32.to_le_bytes(), 4),
             &mut found,
         );
         assert_eq!(found, ["1000", "1008"]);
@@ -1242,7 +1283,7 @@ mod tests {
         bytes[4..8].copy_from_slice(&needle);
         bytes[9..13].copy_from_slice(&needle);
         let mut found = Vec::new();
-        matching_addresses(0x1000, &bytes, &needle, 4, &mut found);
+        matching_addresses(0x1000, &bytes, &ScanPattern::exact(&needle, 4), &mut found);
         assert_eq!(found, ["1004"]);
         assert!(float_bytes(f32::NAN).is_err());
     }
@@ -1276,7 +1317,7 @@ mod tests {
         bytes[8..16].copy_from_slice(&needle);
         bytes[17..24].copy_from_slice(&needle[..7]);
         let mut found = Vec::new();
-        matching_addresses(0x1000, &bytes, &needle, 8, &mut found);
+        matching_addresses(0x1000, &bytes, &ScanPattern::exact(&needle, 8), &mut found);
         assert_eq!(found, ["1008"]);
     }
 
@@ -1295,21 +1336,59 @@ mod tests {
         let mut bytes = vec![0u8; 10];
         bytes[3..7].copy_from_slice(&needle);
         let mut found = Vec::new();
-        matching_addresses(0x1000, &bytes, &needle, 1, &mut found);
+        let pattern = ScanPattern::exact(&needle, 1);
+        matching_addresses(0x1000, &bytes, &pattern, &mut found);
         assert_eq!(found, ["1003"]);
         found.clear();
-        let prior = match_chunk(0x1003, &needle[..2], &[], &needle, 1, &mut found);
-        let _ = match_chunk(0x1005, &needle[2..], &prior, &needle, 1, &mut found);
+        let prior = match_chunk(0x1003, &needle[..2], &[], &pattern, &mut found);
+        let _ = match_chunk(0x1005, &needle[2..], &prior, &pattern, &mut found);
         assert_eq!(found, ["1003"]);
+    }
+
+    #[test]
+    fn wildcard_patterns_validate_and_match_across_chunks() {
+        let pattern = typed_scan_pattern("aob", "48 8b ?? 90").unwrap();
+        assert_eq!(pattern.alignment, 1);
+        assert_eq!(pattern.required, [true, true, false, true]);
+        assert!(pattern.matches(&[0x48, 0x8B, 0x12, 0x90]));
+        assert!(!pattern.matches(&[0x48, 0x8A, 0x12, 0x90]));
+        assert!(typed_scan_pattern("aob", "?? ??").is_err());
+        assert!(typed_scan_pattern("aob", "48 8").is_err());
+        assert!(typed_scan_pattern("aob", &"48 ".repeat(65)).is_err());
+        let mut found = Vec::new();
+        let prior = match_chunk(0x1003, &[0x48, 0x8B], &[], &pattern, &mut found);
+        let _ = match_chunk(0x1005, &[0x7F, 0x90], &prior, &pattern, &mut found);
+        assert_eq!(found, ["1003"]);
+    }
+
+    #[test]
+    fn wildcard_refinement_reads_current_process_memory() {
+        let value = Box::new([0x48u8, 0x8B, 0x7F, 0x90]);
+        let address = format!("{:X}", (&*value as *const [u8; 4]) as usize);
+        let system = System::new_all().unwrap();
+        let process = system.process(Pid::from_u32(std::process::id())).unwrap();
+        let path = fs::canonicalize(process.exe().unwrap()).unwrap();
+        let path = path.to_string_lossy().to_string();
+        let pattern = typed_scan_pattern("aob", "48 8B ?? 90").unwrap();
+        let result = refine_scan_pattern_target(
+            std::process::id(),
+            process.start_time(),
+            &pattern,
+            vec![address.clone()],
+            Some(&path),
+        )
+        .unwrap();
+        assert_eq!(result.addresses, [address]);
     }
 
     #[test]
     fn scan_matches_value_split_across_chunks_once() {
         let needle = 1.5f32.to_le_bytes();
+        let pattern = ScanPattern::exact(&needle, 4);
         let mut found = Vec::new();
-        let prior = match_chunk(0x1000, &needle[..2], &[], &needle, 4, &mut found);
+        let prior = match_chunk(0x1000, &needle[..2], &[], &pattern, &mut found);
         assert!(found.is_empty());
-        let _ = match_chunk(0x1002, &needle[2..], &prior, &needle, 4, &mut found);
+        let _ = match_chunk(0x1002, &needle[2..], &prior, &pattern, &mut found);
         assert_eq!(found, ["1000"]);
     }
 
